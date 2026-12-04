@@ -92,3 +92,4 @@ repos:
     hooks:
       - id: shfmt
         args: ["-i", "2", "-ci"]
+        exclude: \.zsh$

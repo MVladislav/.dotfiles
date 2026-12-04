@@ -95,15 +95,13 @@ compdef _ssh_config_hosts_only scp-r
 # Themes & Plugins
 # ---------------------------------------------------------------------------
 zsh_custom="$HOME/.zsh/custom"
-zsh_custom_t="$zsh_custom/themes"
 zsh_custom_p="$zsh_custom/plugins"
 
-# Load Spaceship prompt if available
+# Prompt (fast, native, Spaceship-inspired; no zpty async worker restart)
 setopt prompt_subst
-theme_spaceship="$zsh_custom_t/spaceship.zsh-theme"
-[[ -e "$theme_spaceship" ]] && source "$theme_spaceship"
-# Optional: Customize Spaceship theme (optional)
-# https://spaceship-prompt.sh/config/prompt/#Prompt-order
+zsh_prompt="${${(%):-%x}:A:h}/prompt.zsh"
+[[ -f "$zsh_prompt" ]] && source "$zsh_prompt"
+unset zsh_prompt
 
 # Load selected plugins if present
 # - zsh-autosuggestions => Autosuggestions plugin

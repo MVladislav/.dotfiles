@@ -206,12 +206,10 @@ setup_zsh() {
   print_section "ZSH :: config"
   print_info2 "📦 ZSH :: loading git submodules"
   git submodule update -q --init --remote \
-    zsh/themes/spaceship \
     zsh/plugins/zsh-autosuggestions \
     zsh/plugins/zsh-syntax-highlighting \
     zsh/plugins/zsh-history-substring-search
 
-  link_config "ZSH" "${PWD}/zsh/themes/spaceship/spaceship.zsh-theme" "$LN_ZSH/custom/themes/spaceship.zsh-theme"
   link_config "ZSH" "${PWD}/zsh/plugins/zsh-autosuggestions" "$LN_ZSH/custom/plugins/zsh-autosuggestions"
   link_config "ZSH" "${PWD}/zsh/plugins/zsh-syntax-highlighting" "$LN_ZSH/custom/plugins/zsh-syntax-highlighting"
   link_config "ZSH" "${PWD}/zsh/plugins/zsh-history-substring-search" "$LN_ZSH/custom/plugins/zsh-history-substring-search"

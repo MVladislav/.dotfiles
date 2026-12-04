@@ -36,11 +36,10 @@ git/**
 !zsh/
 zsh/**
 !zsh/zshrc
+!zsh/prompt.zsh
 !zsh/themes/
 zsh/themes/**
 !zsh/themes/.gitempty
-!zsh/themes/spaceship
-zsh/themes/spaceship/**
 
 !profiles/
 profiles/**
@@ -136,6 +135,7 @@ configs-single/**
 !configs-single/70-worklouder.rules
 !configs-single/openlogi.toml
 !configs-single/opencode-cli.json
+!configs-single/opencode-AGENTS.md
 
 !ai/
 ai/**
@@ -145,6 +145,7 @@ ai/**
 !ai/GITHUB.md
 !ai/REA.md
 !ai/WEB-RESEARCH.md
+!ai/SKILLS-OVERVIEW.md
 !ai/SKILL-bash-script-style.md
 !ai/SKILL-docker-stack-ops.md
 !ai/SKILL-git-commit.md

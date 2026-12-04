@@ -3,11 +3,6 @@
   url = https://github.com/tmux-plugins/tpm
   branch = master
   ignore = all
-[submodule "zsh/themes/spaceship"]
-  path = zsh/themes/spaceship
-  url = https://github.com/denysdovhan/spaceship-prompt.git
-  branch = master
-  ignore = all
 [submodule "zsh/plugins/zsh-autosuggestions"]
   path = zsh/plugins/zsh-autosuggestions
   url = https://github.com/zsh-users/zsh-autosuggestions.git
