@@ -70,7 +70,7 @@ RUN_SETUP_LLAMACPP=0
 RUN_UPDATE_CHECK=0
 
 # CONFIG :: version pins -------------------------------------------------------
-VERSION_OPENCODE=v2.3.2
+VERSION_OPENCODE=v2.4.2
 VERSION_OPENCODE_REPO=https://github.com/anomalyco/opencode
 VERSION_HERDR=v0.9.5
 VERSION_HERDR_REPO=https://github.com/herdrdev/herdr

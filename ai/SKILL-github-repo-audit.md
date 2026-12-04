@@ -1,151 +1,258 @@
 ---
 name: vm-github-repo-audit
-description: Audit the GitHub-side setup of a repository - Renovate, Codecov, pre-commit, CI workflows and their security, labels, templates, branch protection - and produce an improvement report with evidence. For repo-local config use repo-setup.
+description: Audit repository setup quality - GitHub helpers (Renovate, Codecov, pre-commit, CI workflows/security, labels, templates, branch protection) and repo-local baseline (formatting, pre-commit hooks, README, Ansible/Molecule, role-variable consistency) - and produce an evidence-backed improvement report. GitHub writes stay read-only.
 license: MIT
 compatibility: opencode
 metadata:
   audience: maintainers
   workflow: github
+  opencode/autoinvoke: true
 ---
 
 ## What I do
 
-Check a repository against a minimal, recommended set of GitHub "functional
-helpers", verify they are actually _working_ (config present AND app granted
-AND observable behavior), and produce a `GITHUB-PROJECT-IMPROVEMENT.md` report
-that says what to fix, how, where (file/app URL), and where to learn more.
+Check a repository against a concrete, minimal baseline of **GitHub-side helpers**
+and **repo-local project hygiene**, verify each one is _working_ (config present
+AND app granted AND observable behavior), and produce a
+`GITHUB-PROJECT-IMPROVEMENT.md` report that says what to fix, how, where
+(file:line or app URL), and where to learn more.
 
-Reactive-by-nature helpers that are configured but never fire (e.g. a CodeRabbit
-app with no reviews, a release drafter with labels that do not exist, a Codecov
-status nobody enforces) are the core of what this audit catches.
+Reactive-by-nature helpers that are configured but never fire are the core of
+this audit: a Renovate app with no PRs, a Codecov status nobody enforces, a
+pre-commit.ci `ci:` block for a repo that runs hooks only in GH Actions, a
+release drafter referencing labels that do not exist, a ruleset requiring check
+names CI never emits.
 
-This skill learns from real audits (e.g. the `MVladislav/bumper` audit):
-misconfigurations are usually _app grants_, _label existence_, _schema
-mismatches_ and _scope inconsistencies_, not missing files.
+Real audits show the common failures are _app grants_, _label existence_,
+_schema mismatches_, _version/permission drift_, and _config that documents one
+reality while the repo runs another_ - not missing files.
 
 Prerequisite: `GITHUB_TOKEN` set (see `GITHUB.md` in this skill folder) and
 `gh` installed. The token drives `gh api` reads of commits, check runs, branch
-protection/rulesets, labels and releases - use a read-only PAT that includes
-`administration: read` (for rulesets/branch-protection reads) together with the
-`contents`/`issues`/`pull_requests` reads documented in `GITHUB.md`.
+protection/rulesets, labels and releases - use a read-only PAT including
+`administration: read` (rulesets/protection reads) plus the
+`contents`/`issues`/`pull_requests` reads documented in `GITHUB.md`. Fine-grained
+PATs often cannot read secrets, app installations, or branch protection; report
+those as "manual action for the maintainer" instead of failing.
 
-Scope note: this skill audits the **GitHub-side** helper setup and is
-complementary to the `vm-repo-setup` skill, which covers the **repository
-side** (structure, tooling, CI config files, quality gates). Run
-`vm-github-repo-audit` when you want the GitHub view, `vm-repo-setup` when you want
-the repo-local view.
+### Scope and pairing
+
+- This skill **audits and reports**. `vm-repo-setup` performs repo-local setup;
+  use that skill when the user wants files created/aligned rather than assessed.
+- GitHub-side state is **read-only**. Prepare maintainer-only commands, never
+  execute them.
+- Repo-local files may be inspected freely; edit them only when the user asks
+  for fixes, and leave changes **unstaged** (see Constraints).
+- Audit both sides even when the request sounds GitHub-only: a CI failure often
+  originates in a formatter config, a dependency pin, or a stale workflow
+  variable, not in GitHub settings.
 
 ## Step-by-step
+
+Each step ends on a completion criterion. Stop only when the criterion is met.
 
 ### 1. Orient
 
 - Get `owner/repo`: `gh repo view --json nameWithOwner -q .nameWithOwner`.
-- Check the runner/agent actually has permission to _read_ the relevant state
-  (`gh auth status`) and uses the read-only token from `GITHUB.md`. Fine-grained
-  PATs often cannot read secrets, app installations, or branch protection;
-  report those as "manual action for the maintainer" instead of failing.
-- Read README, AGENTS.md/CLAUDE.md and the main config files to learn
-  conventions (commit style, changelog, release process) before judging.
+- Check read permission: `gh auth status`; confirm the read-only token from
+  `GITHUB.md` is active.
+- Read `README.md`, `AGENTS.md`/`CLAUDE.md`, and the primary config files to
+  learn conventions (commit style, changelog, release process, Python version,
+  Ansible collection pins) before judging anything.
+- Record the branch name (`main` vs `master`) and the actual CI check names;
+  these are used later for branch protection verification.
 
-### 2. Inventory GitHub-side state (via `gh api`)
+**Done when:** owner/repo, default branch, and the repo's stated conventions are
+recorded.
 
-- Recent behavior: `gh api "repos/{o}/{r}/commits"` → pick the latest
-  `sha`, then `gh api "repos/{o}/{r}/commits/{sha}/check-runs"` (note which
-  **app** produced each check: `github-actions`, `codecov`, `dependabot`,
-  `renovate`, `coderabbit`…).
-- Bot presence on PRs: search
-  `gh pr list --state all --limit 100` and inspect authors/commenters for
-  `renovate[bot]`, `dependabot[bot]`, `coderabbitai[bot]`, `pre-commit-ci[bot]`.
-- Branch protection: `gh api "repos/{o}/{r}/branches/main/protection"` (404 =
-  none). Rulesets: `gh api "repos/{o}/{r}/rulesets"` (REST, new API).
-- Labels: `gh label list --json name` (compare against every label referenced
-  in renovate.json, release drafter, cleanup/labeler workflows).
-- Releases/tags: `gh release list` and `gh tag list` to understand the release
-  process (tag-driven? continuously drafted?).
+### 2. Inventory GitHub-side state (via `gh api`, read-only)
 
-### 3. Inventory repository files
+- Recent behavior:
+  `gh api "repos/{o}/{r}/commits"` → take latest `sha` →
+  `gh api "repos/{o}/{r}/commits/{sha}/check-runs"`. Note which **app** produced
+  each check (`github-actions`, `codecov`, `renovate`, `coderabbit`, `zizmor`…).
+- Bot presence on PRs: `gh pr list --state all --limit 100`; inspect
+  authors/commenters for `renovate[bot]`, `dependabot[bot]`,
+  `coderabbitai[bot]`, `pre-commit-ci[bot]`.
+- Branch protection: `gh api "repos/{o}/{r}/branches/{branch}/protection"`
+  (404 = none). Rulesets: `gh api "repos/{o}/{r}/rulesets"`.
+- Labels: `gh label list --json name`; cross-reference every label referenced
+  in `renovate.json`, release drafter, stale/labeler workflows, and issue
+  templates.
+- Releases/tags: `gh release list`, `gh tag list` to learn whether the release
+  flow is tag-driven or continuously drafted.
+- Discussions: `gh api "repos/{o}/{r}/discussions/categories" --jq '.[].slug'`
+  when issue templates route questions/feature requests to Discussions.
+- Actions settings (report as manual if the token cannot read): fork PR
+  approval policy, artifact/log retention, allowed actions, default workflow
+  permissions.
+
+**Done when:** every helper has an observed behavior entry (or an explicit
+"token cannot read" note), not just a file entry.
+
+### 3. Inventory repo-local files
 
 Use Glob/Grep for:
 
-- Configs: `renovate.json`, `.renovaterc*`, `.codecov.yml`, `.pre-commit-config.yaml`,
-  `.github/release-drafter.yml`, `.github/release-please.yml`, `dependabot.yml`.
+- Configs: `renovate.json`, `.renovaterc*`, `.codecov.yml`,
+  `.pre-commit-config.yaml`, `.prettierrc.yml`, `.prettierignore`, `.yamllint`,
+  `.ansible-lint`, `.editorconfig`, `.gitattributes`, `.gitignore`,
+  `pyproject.toml`, `requirements*.txt`, `requirements.yml`,
+  `.github/release-drafter.yml`, `.github/dependabot.yml`,
+  `.github/zizmor.yml`.
 - Workflows: everything under `.github/workflows/*`.
-- Community: `PULL_REQUEST_TEMPLATE.md`, `ISSUE_TEMPLATE/*`, `CONTRIBUTING.md`,
-  `CODEOWNERS`, `SECURITY.md`, `LICENSE`, `AGENTS.md`.
-- CI security extras: `zizmor.yml`, `.github/workflows/*` permissions block,
-  SHA pinning (`uses: action@<sha>` vs floating tags).
+- Community: `PULL_REQUEST_TEMPLATE.md`, `ISSUE_TEMPLATE/*`, `config.yml`,
+  `DISCUSSION_TEMPLATE/*`, `CONTRIBUTING.md`, `CODEOWNERS`, `SECURITY.md`,
+  `LICENSE`/`LICENCE`, `AGENTS.md`, `FUNDING.yml`.
+- Ansible/role projects: `defaults/main.yml`, `tasks/main.yml`, `meta/main.yml`,
+  `molecule/*`, `molecule/default` symlink, `tests/`, `vars/`, `handlers/`,
+  `templates/`, `files/`.
+- CI security extras: `permissions:` blocks, SHA-pinned `uses:`,
+  `persist-credentials`, `pull_request_target`, secrets in expressions.
 
-### 4. Verify each helper (statuses: OK / ISSUE / NEEDS ACTION / N/A)
+**Done when:** a file inventory exists and every referenced config key/label has
+a corresponding definition somewhere in the repo or GitHub state.
 
-**Renovate** - config file at a valid location (root, `.github/`, `renovate.json`,
-`.renovaterc.json`), valid JSON, `extends` a preset (`config:recommended`),
-labels referenced in `packageRules` **exist** in the repo, and behavior is
-visible (merged `renovate/*` PRs authored by `app/renovate`). If the app never
-opens PRs → installation/grant problem, not config.
+### 4. Verify each GitHub helper (statuses: OK / ISSUE / NEEDS ACTION / N/A)
 
-**Codecov** - `.codecov.yml` parses; CI has a `codecov/codecov-action` step;
-newer action versions support tokenless upload via the Codecov app + GitHub
-OIDC (`permissions: id-token: write`), otherwise a `CODECOV_TOKEN` secret is
-required. Coverage should be scoped to the _shipped package_, not the whole
-repo (check `--cov=<package>` vs `.coveragerc` `source`); contradictory scoped
-vs. whole-repo numbers on one PR = scope mismatch. Statuses must match repo
-reality; a red `codecov/project/*` that never blocks is a classic silent break.
+Use the checks in the configuration reference. For each helper, quote the
+evidence: file:line, API output, PR author, check-run name, missing label.
 
-**pre-commit** - `.pre-commit-config.yaml` exists and its hooks/versions are
-valid. Note: the top-level `ci:` block is **only** read by the pre-commit.ci
-service; local/CI pre-commit ignores it (dead config when pre-commit.ci is not
-used). Skips in CI are done via `SKIP`/`PREK_SKIP` env vars, not the `ci:`
-block. pre-commit.ci GitHub App vs a GH Actions step (`pre-commit/action` or
-`j178/prek-action`) are the two execution options; check the chosen one is
-actually running.
+- **Renovate** - valid config path and JSON, `config:recommended`, labels exist,
+  dashboards/maintenance configured, behavior visible via `renovate/*` PRs. No
+  PRs = app grant problem, not config.
+- **Codecov** - config parses, action step present with OIDC or token, coverage
+  scoped to the shipped package, statuses exist and are actually enforced.
+- **pre-commit** - config parses, hooks/versions valid, execution path chosen
+  (pre-commit.ci App vs GH Actions step), `ci:` block matches that path.
+- **CI workflows** - lint/type/test, `concurrency`, `workflow_dispatch`, no
+  unsafe `pull_request_target`, gate logic sane, Python/runtime pins match the
+  declared dependency versions.
+- **CI security** - minimal `permissions`, SHA/exact-tag pins, no secret echo,
+  optional hard-runner/CodeQL/zizmor present and passing.
+- **Release automation** - one tool (Release Drafter or release-please), schema
+  matches pinned action version, all referenced labels exist.
+- **Labels** - every label used by Renovate/release/stale/labeler exists; keep a
+  tidy default set.
+- **Dependabot vs Renovate** - pick one bot of record; two bots duplicate PRs.
+- **Community files** - templates, security policy, contributing guidance,
+  CODEOWNERS, license, AI contributor instructions.
 
-**CI workflows (minimal set)** - lint + type-check + test on `push`/`pull_request`;
-`concurrency` group to cancel superseded runs; `workflow_dispatch` where useful;
-no `pull_request_target` without required-dispatch safety. Gate logic sanity:
-if tests `needs:` lint, a flaky lint kills coverage/tests entirely - flag it as
-a decision point.
+**Done when:** each helper has a status plus one line of evidence; no helper is
+marked OK on file presence alone.
 
-**CI security** - actions pinned to full SHAs (or at least exact `@vX.Y.Z`
-tags), minimal top-level `permissions: contents: read`, secrets never echoed,
-`actions/checkout` without `persist-credentials` where possible. Optional but
-recommended: `step-security/harden-runner`, `woodruffw/zizmor` (workflow
-linter, supports config `.github/zizmor.yml`), CodeQL (`github/codeql-action`).
+### 5. Verify the repo-local baseline
 
-**Release automation** - either Release Drafter (draft updated as PRs merge,
-good for manual release flow) or release-please (fully automated). Verify the
-config uses the schema of the action version you pin (release-drafter v7 uses
-`when:`/`semver-increment`, not the legacy `include-labels`/`version-resolver`),
-and every label referenced in categories exists. A draft that never fills in =
-broken labels, not a broken draft.
+- **Formatter/linter stack**: `.pre-commit-config.yaml` runs prettier (YAML,
+  Markdown, JSON), yamllint, ansible-lint (for Ansible repos), codespell,
+  secret detection, trailing-whitespace, end-of-file-fixer, mixed-line-ending,
+  and `pretty-format-json` with a stable key order. Check `.prettierignore`
+  excludes generated/vendor files and any config that must keep its own order.
+- **prek/pre-commit execution**: `prek run --all-files` (or `pre-commit run
+--all-files`) is the gate. A first run that auto-fixes files is not clean;
+  re-run until zero failures. CI skips use `SKIP`/`PREK_SKIP`, never the `ci:`
+  block.
+- **JSON/YAML/Markdown consistency**: JSON keys sorted where intended (excluding
+  Renovate config); YAML indentation/warnings normalized; README tables and
+  YAML examples are kept in sync with defaults/config files. A generated flag
+  table that replaces the actionable YAML example is a usability regression -
+  flag it.
+- **Git hygiene**: check `git diff --cached` and `git diff` separately; staged
+  work is preserved. `git diff --check HEAD` must pass. No commits made by the
+  agent.
+- **Docs**: README lists supported CI scenarios, how to run checks locally, and
+  the exact runtime versions used in CI.
 
-**Labels** - every label referenced by Renovate/Dependabot/release tooling must
-exist. Report missing ones and recommend creating them or dropping the reference.
-Keep a tidy default set
-(`bug`, `enhancement`, `documentation`, `dependencies`, `help wanted`, …).
+**Done when:** the formatter/linter gate passes twice in a row and docs match
+the configs they describe.
 
-**Dependabot vs Renovate** - running both duplicates security PRs. Pick one:
-Renovate (recommended, one config file, broad managers) or Dependabot
-(Settings→Code security and analysis). If Renovate is the bot of record,
-suggest disabling Dependabot AllKnownVulnerabilities/advisory updates.
+### 6. Verify Ansible/Molecule projects (when present)
 
-**Community files** - PR and issue templates, `SECURITY.md` (reporting path),
-`CONTRIBUTING.md`, `CODEOWNERS` (review requirements), `LICENSE`.
+- One `molecule test` per scenario; report pass/fail and whether it runs clean.
+- `molecule/default` symlink points to the newest supported Ubuntu scenario so
+  a bare `molecule test` works.
+- `dependency` uses Galaxy with `requirements.yml` containing `roles: []` and
+  pinned collections; `roles_path` in `molecule.yml` points where roles actually
+  live.
+- `prepare` steps exist only when their playbooks exist; remove missing-file
+  noise instead of tolerating it.
+- CI matrix Python version matches the ansible-core requirement (for
+  `ansible-core==2.22`, Python >= 3.13). A Python 3.12 matrix is a real CI bug.
+- Idempotence failures: check for tasks that rewrite modes/state on every run
+  (`unarchive mode:` fighting a `file mode:`, services toggled inside per-user
+  includes). Tag genuinely non-idempotent checks with
+  `molecule-idempotence-notest` only when justified.
+- Grounded deprecation warnings (`oneline`/`tree` callbacks) are upstream
+  ansible-core issues, not project config; report them as such.
 
-### 5. Branch protection / rulesets
+**Done when:** every scenario has a result and every failure is classified as
+project bug, environment/network issue, or upstream deprecation.
 
-- `gh api repos/{o}/{r}/rulesets` and `/branches/main/protection`.
-- If none: recommend a ruleset on `main` per the reference below, listing which
-  required status checks must match the **actual** check names (inspect recent
-  check runs to quote the exact names, e.g. `CI`, `Run CodeQL`, `codecov/project`).
-- If protection exists: verify the required checks actually exist in CI, and
-  that they are not trivially skipped when their upstream job fails.
+### 7. Cross-check playbooks against role variables and submodules
 
-### 6. Write the improvement report
+This catches the "all files look fine but nothing works" class.
 
-Produce `GITHUB-PROJECT-IMPROVEMENT.md` in the repo root using the report
-template below. Chat summary: verdict per area (OK / needs action / manual),
-prioritized fix list (config fixes we can apply, vs. app/label/settings actions
-only the maintainer can do).
+- Parse every playbook with PyYAML; for each `roles:` entry, collect the passed
+  keys, **including nested config dicts** such as `install_server_config`
+  or `install_client_config`.
+- Compare those keys against the role's `defaults/main.yml` + `vars/main.yml` in
+  the standalone repo. Report unknown keys (dead config) and flags that moved
+  between roles after a refactor.
+- Do the same for the submodule copy at
+  `ansible-env-setup/roles/<role>/`; report when standalone HEAD, submodule
+  checkout HEAD, and the recorded gitlink differ. Until pointers are bumped,
+  env-setup runs old role code.
+- Check `pl_a_*` variables used in playbooks are defined in inventory files or
+  locally in the playbook (or use `default()`).
+- Check feature flags are set in the role that owns the feature (e.g. fonts in
+  the client role after a move), not merely left in the old server block.
+
+A small read-only audit loop is enough; do not hand-write a list of playbooks:
+
+```python
+import glob, yaml
+from pathlib import Path
+
+def leafkeys(d, prefix=""):
+    out = set()
+    if isinstance(d, dict):
+        for k, v in d.items():
+            out.add(prefix + str(k))
+            out |= leafkeys(v, prefix + str(k) + ".")
+    elif isinstance(d, list):
+        for i in d:
+            out |= leafkeys(i, prefix)
+    return out
+
+# Build defaults per role, then for each playbook/role invocation compare
+# leafkeys(passed_config_dict, config_key + ".") against role defaults.
+```
+
+**Done when:** zero unknown role-variable keys and every submodule pointer
+difference is reported (or explicitly marked as user-managed).
+
+### 8. Branch protection / rulesets
+
+- `gh api repos/{o}/{r}/rulesets` and `/branches/{branch}/protection`.
+- If none: recommend a ruleset per the reference below, quoting the **actual**
+  check names from step 2 (e.g. `CI`, `Run CodeQL`, `codecov/project`).
+- If protection exists: verify required checks exist in CI, are not trivially
+  skipped, and that `strict` matches the repo's merge method.
+- Verify fork PR workflow approval is set to "Require approval for all external
+  contributors" when the repo accepts outside contributions.
+
+**Done when:** required check names match real check runs and approval/reset
+behavior is documented.
+
+### 9. Write the improvement report
+
+Produce `GITHUB-PROJECT-IMPROVEMENT.md` in the repo root using the template
+below. Chat summary: verdict per area (OK / needs action / manual), prioritized
+fix list split into repo-file fixes the agent can propose vs. App/grant/settings
+actions only the maintainer can do.
+
+**Done when:** every finding has Problem / Fix / Where / Learn-more and the
+manual-only list is explicit.
 
 ## Configuration reference
 
@@ -155,16 +262,12 @@ inventory commands may be used for the audit.
 
 ### Renovate - dependency updates
 
-- What: bot that opens PRs for outdated deps/lockfiles. Docs:
-  https://docs.renovatebot.com/ · Repo:
-  https://github.com/renovatebot/renovate · Schema:
+- Docs: https://docs.renovatebot.com · Schema:
   https://docs.renovatebot.com/renovate-schema.json
-- Config file locations (any of): `renovate.json`, `.github/renovate.json`,
-  `.renovaterc.json`, `.renovaterc`. Extends the curated preset
-  `config:recommended`.
-- App: install "Renovate" GitHub App (https://github.com/apps/renovate), grant
-  the repo; Renovate then opens an onboarding PR. In orgs, the app may need
-  "approve" if GitHub requires app approval.
+- Config locations: `renovate.json`, `.github/renovate.json`,
+  `.renovaterc.json`, `.renovaterc`. Extend `config:recommended`.
+- App: install "Renovate" (https://github.com/apps/renovate), grant the repo,
+  then expect an onboarding PR.
 - Minimal:
   ```json
   {
@@ -182,28 +285,25 @@ inventory commands may be used for the audit.
     ]
   }
   ```
-- Gotchas: `addLabels:`/`labels:` must exist in the repo; `dependencyDashboard`
-  is a useful visibility toggle; semantic-commit style auto-matches conventional
-  repos.
+- Gotchas: `addLabels`/`labels` must exist; keep `.github/renovate.json` out of
+  recursive JSON key sorters if its order is meaningful; `dependencyDashboard`
+  gives visibility; semantic commits auto-match conventional repos.
 
 ### Codecov - coverage reporting/status checks
 
-- What: coverage upload + PR status checks + report comments. Docs:
-  https://docs.codecov.com · Config reference:
+- Docs: https://docs.codecov.com · Config:
   https://docs.codecov.com/docs/codecov-yaml · Action:
   https://github.com/codecov/codecov-action
-- App: install "Codecov" GitHub App
-  (https://github.com/apps/codecov) and grant the repo; with recent action
-  versions this enables _tokenless_ upload (also on forks) via OIDC:
+- App: https://github.com/apps/codecov. Recent action versions allow tokenless
+  upload via OIDC when `permissions: id-token: write` is set.
   ```yaml
   - name: Upload coverage
     uses: codecov/codecov-action@v7
     with:
       fail_ci_if_error: true
   ```
-  Requires `permissions: id-token: write` on the job. With a token, add
-  `token: ${{ secrets.CODECOV_TOKEN }}` (secret must exist in the repo).
-- `.codecov.yml` minimal (single-project repos: one scope, small threshold):
+  With a token: `token: ${{ secrets.CODECOV_TOKEN }}`.
+- Minimal `.codecov.yml`:
   ```yaml
   coverage:
     status:
@@ -215,103 +315,170 @@ inventory commands may be used for the audit.
         default:
           target: auto
   ```
-- Gotchas: coverage must be scoped to the shipped package (`--cov=<pkg>`
-  matching `.coveragerc` `source`), else scoped-vs-whole-repo statuses
-  contradict each other; multi-component repos (e.g. DeebotUniverse/client.py:
-  `python`+`rust`) legitimately use one status per component; `target: auto`
-  without a threshold makes any decline red.
+- Gotchas: scope coverage to the shipped package (`--cov=<pkg>` matching
+  `.coveragerc` `source`); one status per component in multi-language repos;
+  `target: auto` without a threshold makes any decline red.
 
-### pre-commit - commit-time quality gates
+### pre-commit / prek - commit-time quality gates
 
-- What: run linters/formatters on commit and in CI. Docs:
-  https://pre-commit.com · Hooks: https://pre-commit.com/hooks.html ·
-  Repo: https://github.com/pre-commit/pre-commit
-- Execution options: (a) pre-commit.ci App (https://pre-commit.ci -
-  the `ci:` block in `.pre-commit-config.yaml` configures **only this**); (b)
-  GH Actions step `pre-commit/action`
-  (https://github.com/pre-commit/action) or `j178/prek-action`
-  (https://github.com/j178/prek-action, run `pre-commit run --all-files` with
-  the concourse-friendly prek wrapper).
-- Skipping hooks in CI: use the `SKIP`/`PREK_SKIP` env var, e.g.
-  `PREK_SKIP: no-commit-to-branch,mypy,pylint`.
-- Renovate can auto-update hook `rev`s (manager `pre-commit`).
-- Gotchas: if hooks are installed in CI via pre-commit.ci, keep `ci:
-autofix_prs`/`skip` in sync; if not, drop the `ci:` block (dead config).
+- Docs: https://pre-commit.com · Hooks: https://pre-commit.com/hooks.html
+- Execution options: pre-commit.ci App (the `ci:` block configures **only
+  this**), or a GH Actions step with `pre-commit/action` or `j178/prek-action`.
+- `prek run --all-files` is the fast local/CI wrapper for Python projects.
+  First run may auto-fix; require a second clean run before calling it green.
+- Skips in CI use `SKIP`/`PREK_SKIP`, e.g. `PREK_SKIP: no-commit-to-branch,mypy`.
+- Renovate maintains hook `rev`s through its `pre-commit` manager.
+- Recommended hook families: trailing whitespace, end-of-file newline, mixed
+  line endings, YAML check, prettier (YAML/Markdown/JSON), yamllint, ansible-lint
+  (Ansible repos), codespell, secret detection, pretty-format-json.
+- Gotcha: a `ci:` block in a repo with no pre-commit.ci App is dead config.
 
 ### Required CI workflows (minimal recommended set)
 
-- `ci.yml`: lint (fast, cheap) + type-check + tests, on `push: [main, dev]`
-  and `pull_request:` + `workflow_dispatch`, with `concurrency`:
+- `ci.yml`: lint + type-check + tests on `push`/`pull_request` +
+  `workflow_dispatch`, with:
   ```yaml
   concurrency:
     group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
   ```
-- `codeql-analysis.yml`: scheduled + on PR, `github/codeql-action`
-  (https://github.com/github/codeql-action).
-- Release: `release-drafter` (see below) or release-please
-  (https://github.com/googleapis/release-please).
-- Optional: `actions/labeler` (https://github.com/actions/labeler) to
-  auto-label PRs from paths so release/cleanup tooling works; `actions/stale`
-  (https://github.com/actions/stale).
-- CI security: pin actions to SHAs or exact tags (`actions/checkout@v7.0.1`),
-  minimal `permissions:`, no secrets in logs, `step-security/harden-runner`
-  (https://github.com/step-security/harden-runner), audit workflows with
-  `woodruffw/zizmor` (https://github.com/woodruffw/zizmor).
+- `codeql-analysis.yml`: scheduled + PR, `github/codeql-action`.
+- Release: Release Drafter or release-please, one tool only.
+- Optional: `actions/labeler`, `actions/stale`, matrix for supported runtimes.
+- Security: `permissions: contents: read` by default, exact/SHA action pins,
+  no secret echo, `persist-credentials: false` where possible,
+  `step-security/harden-runner`, `woodruffw/zizmor` (config `.github/zizmor.yml`).
+- `zizmor` 401 with an expired/personal token is a token problem, not a project
+  config bug; report it as "refresh or unset token" rather than editing hooks.
+
+### GitHub-side settings worth auditing (maintainer-only examples)
+
+Prepare these commands; never execute them from the skill.
+
+```sh
+# Fork PR workflow approval: "Require approval for all external contributors"
+gh api -X PUT "repos/$OWNER/$REPO/actions/permissions/fork-pr-contributor-approval" \
+  --field approval_policy=all_external_contributors
+
+# Least-privilege workflow defaults (two distinct endpoints)
+gh api -X PUT "repos/$OWNER/$REPO/actions/permissions" \
+  --field enabled=true --field allowed_actions=all --field sha_pinning_required=true
+gh api -X PUT "repos/$OWNER/$REPO/actions/permissions/workflow" \
+  --field default_workflow_permissions=read --field can_approve_pull_request_reviews=false
+
+# Optional hardening
+gh api -X PUT "repos/$OWNER/$REPO/vulnerability-alerts"
+gh api -X PUT "repos/$OWNER/$REPO/private-vulnerability-reporting"
+gh api -X PUT "repos/$OWNER/$REPO/automated-security-fixes"
+gh repo edit "$OWNER/$REPO" --enable-secret-scanning --enable-secret-scanning-push-protection
+gh api -X PUT "repos/$OWNER/$REPO/actions/permissions/artifact-and-log-retention" --field days=14
+```
+
+Fine-grained PAT template URLs can pre-fill `name`, `description`,
+`target_name`, `expires_in`, and permission parameters (`contents=write`,
+`administration=write`, etc.), but **cannot** pre-select repository access mode
+or the selected repositories. Report that as a manual browser step.
 
 ### Release Drafter - draft changelog
 
-- What: a GitHub Release **draft** that aggregates merged PRs. Repo:
-  https://github.com/release-drafter/release-drafter ·
-  Marketplace: https://github.com/marketplace/actions/release-drafter
-- Workflow triggers: `push: branches: [main]` (living draft) and optionally
-  `push: tags: ["v*"]` (refreshed at release time) + `workflow_dispatch`;
-  permissions `contents: write` + `pull-requests: read`.
-- v7 config uses `when:`/`semver-increment`/`conventional` - match the schema to
-  the pinned action version. Only reference labels that exist (or pair with an
-  autolabeler).
+- Repo: https://github.com/release-drafter/release-drafter
+- Triggers: `push: branches: [main]` (living draft), optionally tag push and
+  `workflow_dispatch`; permissions `contents: write` + `pull-requests: read`.
+- v7 config uses `when:`/`semver-increment`/`conventional`; match the schema to
+  the pinned action version. Only reference labels that exist.
 
-### Labels - cross-cutting dependency of Renovate/Dependabot/release tooling
+### Labels - cross-cutting dependency
 
-- Maintainer-only example: create via Issues → **Labels** button, or
-  `gh label create <name> --color <hex> --description "..."`. Never run it from
-  this skill.
-- Verify: `gh label list --json name`; cross-reference every label referenced in
-  `renovate.json`, release configs, stale/labeler configs.
+- Maintainer-only creation: `gh label create <name> --color <hex> --description "..."`.
+  Never run it from this skill.
+- Verify with `gh label list --json name` against Renovate, release, stale and
+  labeler configs.
+- Keep a tidy default set (`bug`, `enhancement`, `documentation`,
+  `dependencies`, `help wanted`, `good first issue`, `security`, …).
 
 ### Dependabot
 
 - Docs: https://docs.github.com/en/code-security/dependabot. Config:
-  `.github/dependabot.yml` (same locations as Renovate). Decide one bot of
-  record to avoid duplicate security PRs.
+  `.github/dependabot.yml`. Pick one bot of record; two bots duplicate PRs.
 
 ### Community files
 
 - PR template: `.github/PULL_REQUEST_TEMPLATE.md`; issue templates:
-  `.github/ISSUE_TEMPLATE/*.yml` (+ `config.yml`).
+  `.github/ISSUE_TEMPLATE/*.yml` + `config.yml`; discussion templates:
+  `.github/DISCUSSION_TEMPLATE/*`.
 - `SECURITY.md`: https://docs.github.com/en/code-security/getting-started/adding-a-security-policy
-- `CODEOWNERS`, `CONTRIBUTING.md`, `LICENSE`, `AGENTS.md` for AI contributors.
+- `CODEOWNERS`, `CONTRIBUTING.md`, `LICENSE`, `AGENTS.md`, `FUNDING.yml`.
+- Issue templates should route questions/feature requests to Discussions only
+  when the corresponding category slug exists.
+
+### Repo-local baseline reference
+
+A clean project typically has:
+
+```text
+.editorconfig .gitattributes .gitignore
+.pre-commit-config.yaml .prettierrc.yml .prettierignore .yamllint
+.github/workflows/ .github/ISSUE_TEMPLATE/ .github/PULL_REQUEST_TEMPLATE.md
+README.md CONTRIBUTING.md SECURITY.md LICENSE AGENTS.md
+```
+
+- Formatting is enforced by the hook stack, not by hand-editing generated
+  files. Exclude generated/vendor paths and intentionally ordered configs from
+  prettier/JSON sorting.
+- `git diff --check HEAD` is a cheap whitespace/sanity gate; run it after the
+  formatter hooks.
+- Keep staged work intact: inspect `git diff --cached` and `git diff` separately.
+  New edits must remain unstaged for review.
+- README documentation should show the actual YAML/example users copy; do not
+  replace a working example with a generated table just to make it exhaustive.
+  Keep links/versions in examples synchronized with role/defaults files.
+
+### Ansible/Molecule reference
+
+- Roles: `defaults/ tasks/ meta/ vars/ handlers/ templates/ files/ molecule/
+tests/`; `tasks/main.yml` is the seam, feature task files are included from
+  it with explicit `when:` gates.
+- `molecule/default` symlink → newest supported scenario; one `molecule test`
+  per scenario; `prepare` only when the playbook exists.
+- `requirements.yml`: `roles: []` plus pinned collections; `requirements.txt`
+  pins ansible-core and test tooling; CI runtime must satisfy ansible-core.
+- Per-user includes must not contain global side effects (service restarts,
+  apt installs). Move those to a once-per-host include before the per-user loop.
+- Prefers `ansible.builtin.command` plus `failed_when: false` over shell/grep
+  where a simple status check suffices, but report deprecations from
+  ansible-core itself as upstream, not project config.
+- Idempotence: avoid module `mode:` values that fight a separate `file:` task;
+  use `molecule-idempotence-notest` sparingly and with a reason.
+- Network-dependent tasks (snap/deb/AppImage downloads) need retries/timeouts;
+  distinguish network failure from role regression when reporting results.
+
+### Common false positives / classification guide
+
+- **Upstream deprecation** (`oneline`, `tree` callback warnings) - not a repo bug.
+- **Network timeout** during download tasks - environment, not config.
+- **Token error** from zizmor (401) - refresh/unset token, not workflow config.
+- **File present but helper never fired** - app grant/permissions, not config.
+- **Missing label** referenced by release/Renovate - real config bug even when
+  the workflow file is valid.
+- **Unknown role variable in playbook** - dead config after a refactor, real bug.
+- **Submodule pointer drift** - env-setup runs old role code until bumped; user
+  manages the commit/push sequence.
 
 ## Branch protection - best practice
 
 Prefer **rulesets** (newer API) over classic protected branches.
 
-Meaning of key settings:
-
 - `pull_request` - require N approvals, dismiss stale reviews, require code
-  owner review (`CODEOWNERS` must exist), require resolving conversations;
-  "last push approval" re-requires review after force-push-less updates.
-- `required_status_checks` - `strict` = branch must be up to date before merge;
-  `contexts` = the **exact** check names from CI (verify against real check
-  runs; missing names make the rule no-op). Include CI, CodeQL and Codecov.
-- `deletion` + `non_fast_forward` - nobody deletes the branch or force-pushes.
-- `required_signatures` - commits signed (GPG/SSH).
-- `required_linear_history` - squash-only, clean history (match your merge
-  method on the repo).
+  owner review (`CODEOWNERS` must exist), resolve conversations, require last
+  push approval.
+- `required_status_checks` - `strict` = branch must be up to date; `contexts`
+  = **exact** check names from CI (verify against real check runs). Include CI,
+  CodeQL and Codecov when they exist.
+- `deletion` + `non_fast_forward` - no branch deletion or force-push.
+- `required_signatures` - signed commits.
+- `required_linear_history` - squash-only history (match merge method).
 
-Maintainer-only example. The skill reports the recommendation and does not
-execute this GitHub-side write. A maintainer may adapt the command after
-checking the actual owner/repo and status-check names:
+Maintainer-only example (report it; do not execute):
 
 ```bash
 gh api --method POST repos/{owner}/{repo}/rulesets \
@@ -347,9 +514,16 @@ Date: <date> · Scope: <what was checked> · Tooling: <agent + skill version>
 
 ## Summary
 
-| Area     | Status   | Note |
-| -------- | -------- | ---- |
-| Renovate | OK/ISSUE | ...  |
+| Area                | Status          | Note |
+| ------------------- | --------------- | ---- |
+| Renovate            | OK/ISSUE        | ...  |
+| Codecov             | OK/ISSUE        | ...  |
+| pre-commit          | OK/ISSUE        | ...  |
+| CI/security         | OK/ISSUE        | ...  |
+| Labels/templates    | OK/ISSUE        | ...  |
+| Branch protection   | OK/ISSUE/MANUAL | ...  |
+| Repo-local baseline | OK/ISSUE        | ...  |
+| Ansible/Molecule    | OK/ISSUE/N/A    | ...  |
 
 ## What / How / Where
 
@@ -359,16 +533,17 @@ Date: <date> · Scope: <what was checked> · Tooling: <agent + skill version>
 - **Fix:** exact config/JSON/UI steps
 - **Where:** file path or URL (`Settings → ...`)
 - **Learn more:** <link>
-  ...
 
 ## Manual actions (agent cannot do, needs maintainer)
 
 - GitHub App grant: ...
-- Secret/branch-protection settings: ...
+- Secret/branch-protection/settings changes: ...
+- Submodule pointer bump after role commits: ...
 
 ## Optional decisions
 
-- Dependabot vs Renovate; decouple lint from tests; ChatGPT-style review app...
+- Dependabot vs Renovate; decouple lint from tests; fork PR approval policy;
+  generated docs tables vs copyable YAML examples.
 ```
 
 ## Constraints
@@ -376,9 +551,15 @@ Date: <date> · Scope: <what was checked> · Tooling: <agent + skill version>
 - Read-only for all GitHub-side state. Never create labels, change settings,
   update branch protection, post comments, merge, or write through the API, even
   when asked. Prepare recommendations and maintainer-only instructions instead.
-- Evidence everywhere: quote check runs, PR authors, file:line, missing labels.
+- Evidence everywhere: quote check runs, PR authors, file:line, missing labels,
+  submodule SHAs, formatter output.
 - Never touch git history, branch protection rules themselves, or secrets.
-- Distinguish what the audit can fix (repo files) from what only the
-  maintainer can (App grants, secrets, protection rules) - and say so.
-- Where possible, verify _behavior_, not just file presence: a configured app
-  that never fired is still broken.
+- Inspect `git diff --cached` and `git diff` separately; preserve staged work.
+  Leave AI-authored edits unstaged. Never stage, commit, amend, or reset unless
+  explicitly asked.
+- Distinguish what the audit can fix (repo files) from what only the maintainer
+  can (App grants, secrets, protection rules, submodule bumps) - and say so.
+- Verify _behavior_, not just file presence: a configured app that never fired
+  is still broken.
+- Keep findings actionable and minimal. Prefer one correct source of truth over
+  an exhaustive duplicate table; flag documentation that drifts from config.

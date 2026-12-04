@@ -6,6 +6,7 @@ compatibility: opencode
 metadata:
   audience: maintainers
   workflow: development
+  opencode/autoinvoke: true
 ---
 
 ## What I do

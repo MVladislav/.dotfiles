@@ -5,8 +5,8 @@ license: MIT
 compatibility: opencode
 metadata:
   audience: network-admins
-  opencode/autoinvoke: false
   workflow: unifi
+  opencode/autoinvoke: false
 ---
 
 ## What I do

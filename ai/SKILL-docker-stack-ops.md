@@ -5,8 +5,8 @@ license: MIT
 compatibility: opencode
 metadata:
   audience: maintainers
-  opencode/autoinvoke: false
   workflow: infrastructure
+  opencode/autoinvoke: true
 ---
 
 ## What I do

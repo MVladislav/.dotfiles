@@ -195,16 +195,34 @@ setup_opencode() {
   print_info2 "🔗 OPENCODE :: config directory at $LN_OPENCODE"
   mkdir -p "$LN_OPENCODE"
   link_config "OPENCODE" "${PWD}/configs-single/opencode-cli.json" "$LN_OPENCODE/cli.json"
+  link_config "OPENCODE" "${PWD}/configs-single/opencode-AGENTS.md" "$LN_OPENCODE/AGENTS.md"
   command -v jq >/dev/null 2>&1 || { print_notes "   ⚠️  jq not found, cannot configure opencode"; return; }
+
+  local configure_permissions=1
+  local permission_choice
+  while true; do
+    if ! read -r -p "Configure OpenCode permissions? [Y/n] " permission_choice; then
+      configure_permissions=0
+      print_notes "   🧹 Global OpenCode permissions will be removed."
+      break
+    fi
+    case "${permission_choice,,}" in
+      y | yes | '') break ;;
+      n | no)
+        configure_permissions=0
+        print_notes "   🧹 Global OpenCode permissions will be removed."
+        break
+        ;;
+      *) print_notes "   💡 Please answer yes or no." ;;
+    esac
+  done
 
   echo ""
   select_opencode_section "PROVIDER" "providers"
   echo ""
   select_opencode_section "MCP" "MCP configs"
   local rea_selected=0
-  if setup_opencode_rea; then
-    rea_selected=1
-  fi
+  setup_opencode_rea && rea_selected=1
   echo ""
   select_opencode_section "AGENTS" "agents"
   echo ""
@@ -212,30 +230,29 @@ setup_opencode() {
   echo ""
   setup_opencode_skills
 
-  local opencode_config
-  opencode_config=$(jq -n --arg schema "https://opencode.ai/config.json" '{"$schema": $schema}')
-  opencode_config=$(echo "$opencode_config" | jq '.update = "notify"')
-  opencode_config=$(echo "$opencode_config" | jq '.experimental.background_compaction = true')
-  opencode_config=$(echo "$opencode_config" | jq --argjson p "$OPENCODE_CONFIG_PERMISSIONS" '.permissions = $p')
-
-  local websearch_provider
+  local websearch_provider opencode_config
   websearch_provider=$(opencode_websearch_provider)
-  if [[ -n "$websearch_provider" ]]; then
-    opencode_config=$(echo "$opencode_config" | jq --arg p "$websearch_provider" '.websearch = {provider: $p}')
+  opencode_config=$(jq -n \
+    --arg schema "https://opencode.ai/config.json" \
+    --arg websearch "$websearch_provider" \
+    '{ $schema: $schema, update: "notify", formatter: true, experimental: { background_compaction: true } }
+    + (if $websearch != "" then { websearch: { provider: $websearch } } else {} end)')
+  if [[ $configure_permissions -eq 1 ]]; then
+    opencode_config=$(jq --argjson p "$OPENCODE_CONFIG_PERMISSIONS" '.permissions = $p' <<<"$opencode_config")
   fi
 
   echo ""
   if [[ -n "$OPENCODE_CONFIG_MCP_COMBINED" && "$OPENCODE_CONFIG_MCP_COMBINED" != "CLEANUP" ]]; then
-    opencode_config=$(echo "$opencode_config" | jq --argjson m "$OPENCODE_CONFIG_MCP_COMBINED" '.mcp = $m')
+    opencode_config=$(jq --argjson m "$OPENCODE_CONFIG_MCP_COMBINED" '.mcp = $m' <<<"$opencode_config")
   fi
   if [[ -n "$OPENCODE_CONFIG_AGENTS_COMBINED" && "$OPENCODE_CONFIG_AGENTS_COMBINED" != "CLEANUP" ]]; then
-    opencode_config=$(echo "$opencode_config" | jq --argjson a "$OPENCODE_CONFIG_AGENTS_COMBINED" '.agents = $a')
+    opencode_config=$(jq --argjson a "$OPENCODE_CONFIG_AGENTS_COMBINED" '.agents = $a' <<<"$opencode_config")
   fi
   if [[ -n "$OPENCODE_CONFIG_LSP_COMBINED" ]]; then
-    opencode_config=$(echo "$opencode_config" | jq --argjson l "$OPENCODE_CONFIG_LSP_COMBINED" '.lsp = $l')
+    opencode_config=$(jq --argjson l "$OPENCODE_CONFIG_LSP_COMBINED" '.lsp = $l' <<<"$opencode_config")
   fi
   if [[ -n "$OPENCODE_CONFIG_PROVIDER_COMBINED" && "$OPENCODE_CONFIG_PROVIDER_COMBINED" != "CLEANUP" ]]; then
-    opencode_config=$(echo "$opencode_config" | jq --argjson p "$OPENCODE_CONFIG_PROVIDER_COMBINED" '.providers = $p')
+    opencode_config=$(jq --argjson p "$OPENCODE_CONFIG_PROVIDER_COMBINED" '.providers = $p' <<<"$opencode_config")
   fi
 
   local config_file="$LN_OPENCODE/opencode.jsonc"
@@ -246,64 +263,58 @@ setup_opencode() {
     print_notes "   💾 backed up existing config to $(basename "$backup_file")"
 
     [[ "$OPENCODE_CONFIG_MCP_COMBINED" == "CLEANUP" ]] &&
-      jq 'del(.mcp)' "$config_file" > "${config_file}.tmp" &&
-      mv "${config_file}.tmp" "$config_file" &&
+      jq 'del(.mcp)' "$config_file" > "${config_file}.tmp" && mv "${config_file}.tmp" "$config_file" &&
       print_notes "   🧹 Removed all MCP configs"
     [[ "$OPENCODE_CONFIG_AGENTS_COMBINED" == "CLEANUP" ]] &&
-      jq 'del(.agents, .agent)' "$config_file" > "${config_file}.tmp" &&
-      mv "${config_file}.tmp" "$config_file" &&
+      jq 'del(.agents, .agent)' "$config_file" > "${config_file}.tmp" && mv "${config_file}.tmp" "$config_file" &&
       print_notes "   🧹 Removed all agent configs"
     [[ "$OPENCODE_CONFIG_PROVIDER_COMBINED" == "CLEANUP" ]] &&
-      jq 'del(.providers, .provider)' "$config_file" > "${config_file}.tmp" &&
-      mv "${config_file}.tmp" "$config_file" &&
+      jq 'del(.providers, .provider)' "$config_file" > "${config_file}.tmp" && mv "${config_file}.tmp" "$config_file" &&
       print_notes "   🧹 Removed all provider configs"
 
     local merge_del=".websearch"
-    [[ -n "$OPENCODE_CONFIG_LSP_COMBINED" ]] && merge_del="${merge_del:+$merge_del,}.lsp"
+    [[ -n "$OPENCODE_CONFIG_LSP_COMBINED" ]] && merge_del+=",.lsp"
     [[ -n "$OPENCODE_CONFIG_PROVIDER_COMBINED" && "$OPENCODE_CONFIG_PROVIDER_COMBINED" != "CLEANUP" ]] &&
-      merge_del="${merge_del:+$merge_del,}.providers,.provider"
-    # jq's `*` keeps existing values, so a selected entry would never move to a
-    # new version unless the old one is dropped first. The rea snippets are
-    # generated from the conf, so replace them while leaving unselected entries
-    # and unrelated user keys alone.
-    if [[ $rea_selected -eq 1 ]]; then
-      merge_del="${merge_del},.mcp.servers.rea"
-    fi
+      merge_del+=",.providers,.provider"
+    # jq's `*` keeps existing values, so selected managed entries must be
+    # dropped from the existing config before merge. REA snippets are generated
+    # from conf; replace them while leaving unrelated user keys alone.
+    [[ $rea_selected -eq 1 ]] && merge_del+=",.mcp.servers.rea"
     if [[ -n "$OPENCODE_CONFIG_AGENTS_COMBINED" && "$OPENCODE_CONFIG_AGENTS_COMBINED" != "CLEANUP" ]] &&
       jq -e '."rea-investigator"' <<<"$OPENCODE_CONFIG_AGENTS_COMBINED" >/dev/null 2>&1; then
-      merge_del="${merge_del},.agents.\"rea-investigator\""
+      merge_del+=",.agents.\"rea-investigator\""
     fi
-    local existing_filter='.'
-    [[ -n "$merge_del" ]] && existing_filter="del($merge_del)"
+
     local merge_filter
-    merge_filter=".[0] as \$managed | .[1] as \$existing | (\$managed * (\$existing | $existing_filter))"
-    # Permissions are fully repository-managed, so replace them rather than
-    # keeping retired rules ahead of the new baseline (last match wins). This
-    # also removes stale approvals after a policy rewrite.
-    merge_filter+=" | .permissions = (\$managed.permissions // [])"
-    merge_filter+=" | .policies = ((.policies // []) | map(select(.resource | startswith(\"shell:git\") | not)))"
-    merge_filter+=" | if ((.policies // []) | length) == 0 then del(.policies) else . end"
+    merge_filter=".[0] as \$managed | .[1] as \$existing | (\$managed * (\$existing | del($merge_del)))"
+    if [[ $configure_permissions -eq 1 ]]; then
+      # Permissions are fully repository-managed: replace them, and drop stale
+      # shell:git policy entries (last match wins) left by older rewrites.
+      # shellcheck disable=SC2016  # jq variables, not bash expansions
+      merge_filter+=' | .permissions = ($managed.permissions // [])
+        | .policies = ((.policies // []) | map(select(.resource | startswith("shell:git") | not)))
+        | if ((.policies // []) | length) == 0 then del(.policies) else . end'
+    else
+      merge_filter+=" | del(.permissions)"
+    fi
 
     print_notes "   🔧 merging selected configs into existing $config_file"
-    if jq -s "$merge_filter" <(echo "$opencode_config") "$config_file" > "${config_file}.tmp" \
-      && mv "${config_file}.tmp" "$config_file"; then
+    if jq -s "$merge_filter" <(echo "$opencode_config") "$config_file" > "${config_file}.tmp" &&
+      mv "${config_file}.tmp" "$config_file"; then
       :
     else
       print_notes "   ⚠️ Merge failed, config unchanged"
     fi
   else
-    [[ "$OPENCODE_CONFIG_MCP_COMBINED" == "CLEANUP" ]] &&
-      print_notes "   ⏭️ No config file found, nothing to clean for MCPs"
-    [[ "$OPENCODE_CONFIG_AGENTS_COMBINED" == "CLEANUP" ]] &&
-      print_notes "   ⏭️ No config file found, nothing to clean for agents"
-    [[ "$OPENCODE_CONFIG_PROVIDER_COMBINED" == "CLEANUP" ]] &&
-      print_notes "   ⏭️ No config file found, nothing to clean for providers"
+    [[ "$OPENCODE_CONFIG_MCP_COMBINED" == "CLEANUP" ]] && print_notes "   ⏭️ No config file found, nothing to clean for MCPs"
+    [[ "$OPENCODE_CONFIG_AGENTS_COMBINED" == "CLEANUP" ]] && print_notes "   ⏭️ No config file found, nothing to clean for agents"
+    [[ "$OPENCODE_CONFIG_PROVIDER_COMBINED" == "CLEANUP" ]] && print_notes "   ⏭️ No config file found, nothing to clean for providers"
     print_notes "   📝 writing config to $config_file"
     echo "$opencode_config" > "$config_file"
   fi
 
   local env_vars
-  env_vars=$(echo "$opencode_config" | jq -r '.. | objects | .[]? | select(type == "string") | capture("{env:(?<v>[^}]+)}") | .v' 2>/dev/null | sort -u || true)
+  env_vars=$(jq -r '.. | objects | .[]? | select(type == "string") | capture("{env:(?<v>[^}]+)}") | .v' "$config_file" 2>/dev/null | sort -u || true)
   if [[ -n "$env_vars" ]]; then
     print_info2 "   ⚠️ Ensure these environment variables are set:"
     while IFS= read -r var; do
@@ -311,10 +322,7 @@ setup_opencode() {
     done <<< "$env_vars"
   fi
 
-  if [[ $rea_selected -eq 1 ]]; then
-    report_rea_readiness
-  fi
-
+  [[ $rea_selected -eq 1 ]] && report_rea_readiness
   print_section_end "✅ OPENCODE :: config ready."
 }
 
