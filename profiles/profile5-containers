@@ -168,6 +168,7 @@ if check_command_q docker; then
       -e '1{/^version:/d}'
       -e 's/published: "\(.*\)"/published: \1/'
       -e 's|mode: "\([0-9]\+\)"|mode: \1|'
+      -e 's|^\([[:space:]]*size: \)"\([0-9]\+\)"|\1\2|'
     )
 
     local rc=0
