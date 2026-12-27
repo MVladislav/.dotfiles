@@ -20,7 +20,7 @@ sessionizer_target "${1:-}" || exit 0
 name=$(basename -- "$SESSIONIZER_TARGET" | tr ' ./' '__')
 
 if [[ -n ${TMUX:-} ]]; then
-  if tmux list-windows -F '#{window_name}' 2>/dev/null | grep -qxF -- "$name"; then
+  if grep -qxF -- "$name" < <(tmux list-windows -F '#{window_name}' 2>/dev/null); then
     exec tmux select-window -t ":$name"
   fi
   exec tmux new-window -n "$name" -c "$SESSIONIZER_TARGET"

@@ -278,8 +278,17 @@ vm_ii() {
   fi
 
   echo -e "\\n${BRED}GPU information:$NC"
+  local gpu_driver
+  gpu_driver="$(readlink -f /sys/class/drm/card0/device/driver 2>/dev/null)"
+  gpu_driver="${gpu_driver##*/}"
+  echo -e "  - kernel driver         : ${gpu_driver:-Unknown}"
   if check_command_q vulkaninfo; then
-    echo -e "  - Vulkan instance       : $(vulkaninfo 2>/dev/null | awk -F': ' '/Vulkan Instance Version/ {print $2; exit}')"
+    local vulkan_version
+    vulkan_version="$(vulkaninfo --summary 2>/dev/null | awk -F': ' '/Vulkan Instance Version/ {print $2; exit}')"
+    if [[ -z "$vulkan_version" ]]; then
+      vulkan_version="$(vulkaninfo 2>/dev/null | awk -F': ' '/Vulkan Instance Version/ {print $2; exit}')"
+    fi
+    echo -e "  - Vulkan instance       : ${vulkan_version:-Unknown}"
   else
     echo -e "  [WARN] 'vulkaninfo' is not installed!"
   fi
@@ -290,6 +299,40 @@ vm_ii() {
   else
     echo -e "  [WARN] 'glxinfo' is not installed!"
   fi
+
+  echo -e "\\n${BRED}Display adapters:$NC"
+  if check_command_q lshw; then
+    local lshw_out lshw_line
+    lshw_out="$(lshw -short -C display 2>&1)"
+    while IFS= read -r lshw_line; do
+      case "$lshw_line" in
+      "" | ===* | *"super-user"*) continue ;;
+      esac
+      echo -e "  $lshw_line"
+    done <<<"$lshw_out"
+    if [[ "$lshw_out" == *"super-user"* ]]; then
+      echo -e "  - [INFO] non-root lshw, 'sudo lshw -C display' has the full detail"
+    fi
+  elif check_command_q lspci; then
+    echo -e "  - [WARN] 'lshw' is not installed, showing lspci instead:"
+    lspci 2>/dev/null | grep -Ei 'vga|3d|display' | sed 's/^/  /'
+  else
+    echo -e "  - [WARN] neither 'lshw' nor 'lspci' is installed!"
+  fi
+
+  echo -e "\\n${BRED}Thermals and power:$NC"
+  if check_command_q sensors; then
+    local sensor_line
+    sensor_line="$(sensors 2>/dev/null | awk '/^(Package id 0|Tctl|Tdie|Composite|edge):/ {print $1, $2; exit}')"
+    echo -e "  - sensors               : ${sensor_line:-Unavailable}"
+  else
+    echo -e "  - sensors               : [WARN] 'lm-sensors' is not installed!"
+  fi
+  local battery
+  find /sys/class/power_supply -maxdepth 1 -name 'BAT*' -type d 2>/dev/null |
+    while IFS= read -r battery; do
+      echo -e "  - $(basename "$battery")                 : $(cat "$battery/capacity" 2>/dev/null || echo '?')% ($(cat "$battery/status" 2>/dev/null || echo 'Unknown'))"
+    done
 
   echo -e "\\n${BRED}Users logged on:$NC"
   if check_command_q w; then
@@ -317,6 +360,12 @@ vm_ii() {
 
   if [[ "$run_drive" == true ]]; then
     echo -e "\\n${BRED}DRIVE Info:$NC"
+    if check_command_q lsblk; then
+      echo -e "  - block devices (no root):"
+      lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT 2>/dev/null | sed 's/^/      /'
+    else
+      echo -e "  - [WARN] 'lsblk' is not installed!"
+    fi
     vm_my_drives
   fi
 

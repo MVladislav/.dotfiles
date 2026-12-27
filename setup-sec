@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2329 # Entry-point functions are dispatched by name via run_if.
 PATH="/usr/bin/:/usr/local/bin/:/bin:/usr/sbin/:/sbin:/snap/bin/:$HOME/.local/bin"
 set -euo pipefail
 
@@ -83,37 +84,30 @@ go_github_commit_date_and_download() {
   go install "github.com/${package_path}@${version}" 1>/dev/null
 }
 
-# HELPER :: remove build deps on failure ---------------------------------------
-# shellcheck disable=SC2329 # invoked via the EXIT trap in main
-cleanup_build_deps() {
-  [[ ${#DEPS_PACKAGES_TO_REMOVE[@]} -eq 0 ]] || install_dependencies_needs_rm || true
-}
-
 main() {
-  trap cleanup_build_deps EXIT
-
   if [[ $RUN_UPDATE_CHECK -eq 1 ]]; then
     run_update_check
     print_info2 "\n✅ Update check finished!"
     exit 0
   fi
 
+  SUDO_CLEANUP_ENABLED=1
   sudo_drop
 
-  run_if $RUN_INSTALL_TOOLS && install_tools
-  run_if $RUN_INSTALL_TOOLS_REVERSE && install_tools_reverse
-  run_if $RUN_INSTALL_TOOLS_VULN_SCAN && install_tools_vuln_scan
-  run_if $RUN_INSTALL_TOOLS_HARD_SCAN && install_tools_hard_scan
+  run_if "$RUN_INSTALL_TOOLS" install_tools
+  run_if "$RUN_INSTALL_TOOLS_REVERSE" install_tools_reverse
+  run_if "$RUN_INSTALL_TOOLS_VULN_SCAN" install_tools_vuln_scan
+  run_if "$RUN_INSTALL_TOOLS_HARD_SCAN" install_tools_hard_scan
 
-  run_if $RUN_INSTALL_ROCM && install_rocm
-  run_if $RUN_INSTALL_JOHN && install_john
-  run_if $RUN_INSTALL_HASHCAT && install_hashcat
-  run_if $RUN_INSTALL_TIO && install_tio
+  run_if "$RUN_INSTALL_ROCM" install_rocm
+  run_if "$RUN_INSTALL_JOHN" install_john
+  run_if "$RUN_INSTALL_HASHCAT" install_hashcat
+  run_if "$RUN_INSTALL_TIO" install_tio
 
-  run_if $RUN_LOAD_LISTS && load_lists
-  run_if $RUN_LOAD_TEMPLATES && load_templates
-  run_if $RUN_LOAD_NMAP_SCRIPTS && load_nmap_scripts
-  run_if $RUN_LOAD_EXT_BROWSER && load_ext_browser
+  run_if "$RUN_LOAD_LISTS" load_lists
+  run_if "$RUN_LOAD_TEMPLATES" load_templates
+  run_if "$RUN_LOAD_NMAP_SCRIPTS" load_nmap_scripts
+  run_if "$RUN_LOAD_EXT_BROWSER" load_ext_browser
 
   print_info2 "\n✅ All finished!"
 }
@@ -124,28 +118,113 @@ main() {
 install_tools() {
   print_info2 "\n🚀 TOOLS :: Installing additional tools..."
 
-  ### APT Tools ###
-  print_notes "   📥 installing 'jq' + 'nmap'"
-  $RUN_WITH_SUDO apt install -y jq nmap 1>/dev/null
-  [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
+  if ! command -v fzf >/dev/null 2>&1; then
+    print_notes "   📦 installing 'fzf' for tool selection..."
+    apt_install "   ⏳ installing fzf..." fzf || return 1
+    sudo_drop
+  fi
 
-  ### RUST Tools ###
-  print_notes "   📥 installing 'monolith'"
-  cargo install monolith 1>/dev/null # save web page as a single HTML file :: https://github.com/Y2Z/monolith
-  print_notes "   📥 installing 'rustscan'"
-  cargo install rustscan 1>/dev/null # modern port scanner :: https://github.com/bee-san/RustScan
+  local tools=(
+    "jq:JSON processor (apt)"
+    "nmap:Network scanner (apt)"
+    "monolith:Save web pages as a single HTML file (Cargo)"
+    "rustscan:Modern port scanner (Cargo)"
+    "trip:Interactive traceroute and ping (Cargo)"
+    "gum:Terminal UI components (Go)"
+    "httpx:HTTP toolkit (Go)"
+    "katana:Web crawler (Go)"
+    "dalfox:Dalfox XSS scanner (Go)"
+    "gobuster:Directory and DNS brute-forcer (Go)"
+    "ffuf:Web fuzzer (Go)"
+    "unew:URL deduplicator (Go)"
+    "sj:Security testing toolkit (Go)"
+    "waybackurls:Fetch known URLs from the Wayback Machine (Go)"
+    "gf:grep-friendly patterns (Go)"
+  )
+  local selections rc cargo_root trip_bin
+  local -a sudo_prefix=()
+  if [[ -n "$RUN_WITH_SUDO" ]]; then
+    sudo_prefix=("$RUN_WITH_SUDO")
+  fi
+  selections=$(fzf_multi_select "Select security tools > " \
+    "📦 Tab to select, Enter to install, Esc to cancel:" "" "${tools[@]}") || {
+    rc=$?
+    [[ $rc -eq 130 ]] && { print_notes "   💡 selection cancelled, skipping"; return 0; }
+    return "$rc"
+  }
+  [[ -n "$selections" ]] || { print_notes "   💡 no tools selected, skipping"; return 0; }
 
-  ### GO Tools ###
-  go_github_commit_date_and_download 'charmbracelet/gum'
-  go_github_commit_date_and_download 'projectdiscovery/httpx/cmd/httpx'
-  go_github_commit_date_and_download 'projectdiscovery/katana/cmd/katana'
-  go_github_commit_date_and_download 'hahwul/dalfox/v2'
-  go_github_commit_date_and_download 'OJ/gobuster/v3'
-  go_github_commit_date_and_download 'ffuf/ffuf/v2'
-  go_github_commit_date_and_download 'dwisiswant0/unew'
-  go_github_commit_date_and_download 'BishopFox/sj'
-  go_github_commit_date_and_download 'tomnomnom/waybackurls'
-  go_github_commit_date_and_download 'tomnomnom/gf'
+  local -a selections_arr=()
+  local -a apt_pkgs=()
+  local tool name
+  for tool in "${tools[@]}"; do
+    name="${tool%%:*}"
+    grep -Fxq -- "$name" <<< "$selections" || continue
+    selections_arr+=("$name")
+    case "$name" in
+      jq) apt_pkgs+=(jq) ;;
+      nmap) apt_pkgs+=(nmap) ;;
+      trip) apt_pkgs+=(libcap2-bin) ;;
+      gum | httpx | katana | dalfox | gobuster | ffuf | unew | sj | waybackurls | gf)
+        if [[ " ${apt_pkgs[*]} " != *" jq "* ]]; then
+          apt_pkgs+=(jq)
+        fi
+        if [[ " ${apt_pkgs[*]} " != *" curl "* ]]; then
+          apt_pkgs+=(curl)
+        fi
+        ;;
+    esac
+  done
+  print_notes "   📋 selected (${#selections_arr[@]}) :: ${selections_arr[*]}"
+
+  local need_cargo=0
+  local need_go=0
+  for name in "${selections_arr[@]}"; do
+    case "$name" in
+      monolith | rustscan | trip) need_cargo=1 ;;
+      gum | httpx | katana | dalfox | gobuster | ffuf | unew | sj | waybackurls | gf) need_go=1 ;;
+    esac
+  done
+  [[ $need_cargo -eq 0 ]] || require_cmds cargo || return 1
+  [[ $need_go -eq 0 ]] || require_cmds go || return 1
+
+  if ((${#apt_pkgs[@]} > 0)); then
+    apt_install "   ⏳ installing selected packages: ${apt_pkgs[*]}..." "${apt_pkgs[@]}" || return 1
+    sudo_drop
+  fi
+
+  for name in "${selections_arr[@]}"; do
+    case "$name" in
+      jq | nmap) ;;
+      monolith) cargo install monolith 1>/dev/null ;;
+      rustscan) cargo install rustscan 1>/dev/null ;;
+      trip)
+        cargo install trippy --locked 1>/dev/null
+        cargo_root="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-"$HOME/.cargo"}}"
+        trip_bin="$cargo_root/bin/trip"
+        [[ -x "$trip_bin" ]] || trip_bin="$(command -v trip || true)"
+        [[ -n "$trip_bin" ]] || {
+          print_error "   ❌ Could not locate the installed 'trip' binary."
+          return 1
+        }
+        run_quiet "${sudo_prefix[@]}" setcap CAP_NET_RAW+p "$trip_bin" || {
+          print_error "   ❌ Failed to grant CAP_NET_RAW to '$trip_bin'."
+          return 1
+        }
+        [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
+        ;;
+      gum) go_github_commit_date_and_download 'charmbracelet/gum' ;;
+      httpx) go_github_commit_date_and_download 'projectdiscovery/httpx/cmd/httpx' ;;
+      katana) go_github_commit_date_and_download 'projectdiscovery/katana/cmd/katana' ;;
+      dalfox) go_github_commit_date_and_download 'hahwul/dalfox/v2' ;;
+      gobuster) go_github_commit_date_and_download 'OJ/gobuster/v3' ;;
+      ffuf) go_github_commit_date_and_download 'ffuf/ffuf/v2' ;;
+      unew) go_github_commit_date_and_download 'dwisiswant0/unew' ;;
+      sj) go_github_commit_date_and_download 'BishopFox/sj' ;;
+      waybackurls) go_github_commit_date_and_download 'tomnomnom/waybackurls' ;;
+      gf) go_github_commit_date_and_download 'tomnomnom/gf' ;;
+    esac
+  done
 
   ### MicroShit ###
   # sudo snap install powershell --classic
@@ -217,10 +296,14 @@ install_tools_hard_scan() {
   local packages_tools=(inotify-tools)
   local packages_build=()
   install_dependencies_needs packages_tools[@] packages_build[@]
+  local maldet_archive="$DEPS_INSTALL_PATH/maldet.tar.gz"
+  track_install_path "$maldet_archive"
   mkdir -p "$VM_SEC_MALDET"
   mkdir -p "$HOME/.local/bin"
-  curl -sSfLo /tmp/maldet.tar.gz "$VERSION_MALDET_G/releases/download/v$VERSION_MALDET/maldet-$VERSION_MALDET.tar.gz"
-  tar -xzf /tmp/maldet.tar.gz -C "$VM_SEC_MALDET"
+  curl -sSfLo "$maldet_archive" "$VERSION_MALDET_G/releases/download/v$VERSION_MALDET/maldet-$VERSION_MALDET.tar.gz"
+  tar -xzf "$maldet_archive" -C "$VM_SEC_MALDET"
+  rm -f -- "$maldet_archive"
+  untrack_install_path "$maldet_archive"
   ln -sf "$VM_SEC_MALDET/maldet-$VERSION_MALDET/files/maldet" "$HOME/.local/bin/maldet"
 
   print_info2 "🚀 TOOLS :: Additional hardening scan tools installed!"
@@ -232,10 +315,14 @@ install_tools_hard_scan() {
 install_rocm() {
   print_info2 "\n🚀 ROCM :: Installing AMD ROCm support..."
 
+  local rocm_package="$DEPS_INSTALL_PATH/amdgpu-install.deb"
+  track_install_path "$rocm_package"
   print_notes "   ⏳ downloading the ROCm installer package (~100 MB)..."
-  run_quiet curl -fsSL -o "$DEPS_INSTALL_PATH/amdgpu-install.deb" \
+  run_quiet curl -fsSL -o "$rocm_package" \
     https://repo.radeon.com/amdgpu-install/latest/ubuntu/noble/amdgpu-install_7.0.1.70001-1_all.deb
-  $RUN_WITH_SUDO apt install -y "$DEPS_INSTALL_PATH/amdgpu-install.deb"
+  $RUN_WITH_SUDO apt install -y "$rocm_package"
+  rm -f -- "$rocm_package"
+  untrack_install_path "$rocm_package"
   $RUN_WITH_SUDO apt update
   $RUN_WITH_SUDO apt install -y python3-setuptools python3-wheel
   $RUN_WITH_SUDO usermod -a -G render,video "$LOGNAME"
@@ -250,9 +337,11 @@ install_rocm() {
 install_john() {
   local s_name_l="john"
   local s_name_u="JTR"
+  local build_dir="${DEPS_INSTALL_PATH:?}/$s_name_l"
   print_info2 "\n🚀 $s_name_u :: install ${s_name_l}..."
   print_notes "   💡 current installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" -h 2>/dev/null | head -n1 | cut -d' ' -f-4)'"
-  rm -rf "${DEPS_INSTALL_PATH/$s_name_l:?/}" 1>/dev/null
+  rm -rf -- "$build_dir"
+  track_install_path "$build_dir"
 
   # Define packages needed for build and install
   local packages_tools=()
@@ -260,8 +349,8 @@ install_john() {
   install_dependencies_needs packages_tools[@] packages_build[@]
 
   print_notes "   💡 Cloning ${s_name_l}..."
-  git clone -q "$VERSION_JTR_G" "$DEPS_INSTALL_PATH/$s_name_l"
-  pushd "$DEPS_INSTALL_PATH/$s_name_l" 1>/dev/null
+  git clone -q "$VERSION_JTR_G" "$build_dir"
+  pushd "$build_dir" 1>/dev/null
   [[ $INSTALL_SOURCE_FROM == 'release' ]] && git checkout -q "$VERSION_JTR"
 
   print_notes "   💡 Build and install ${s_name_l}..."
@@ -279,19 +368,20 @@ install_john() {
   make -sj"$(nproc)" strip 1>/dev/null
 
   # Copy the "run" directory (which contains additional tools) to a persistent location.
-  if [ -d "$DEPS_INSTALL_PATH/john/run" ]; then
-    rm -rf "$DEPS_INSTALL_PATH/john/run"/*.dSYM >/dev/null || true
+  if [ -d "$build_dir/run" ]; then
+    rm -rf "$build_dir/run"/*.dSYM >/dev/null || true
     mkdir -p "$USER_LOCAL_PREFIX_BIN"
-    mv -f "$DEPS_INSTALL_PATH/john/run"/{john,john-*,*2john,unshadow,unique,undrop,unafs,base64conv,tgtsnarf,mkvcalcproba,genmkvpwd,calc_stat,raw2dyna,cprepair,SIPdump} \
+    mv -f "$build_dir/run"/{john,john-*,*2john,unshadow,unique,undrop,unafs,base64conv,tgtsnarf,mkvcalcproba,genmkvpwd,calc_stat,raw2dyna,cprepair,SIPdump} \
       "$USER_LOCAL_PREFIX_BIN" >/dev/null || true
     mkdir -p "$USER_LOCAL_PREFIX/share/john"
-    cp -a "$DEPS_INSTALL_PATH/john/run"/* "$USER_LOCAL_PREFIX/share/john" >/dev/null || true
+    cp -a "$build_dir/run"/* "$USER_LOCAL_PREFIX/share/john" >/dev/null || true
     mv -f "$USER_LOCAL_PREFIX/share/john"/*.{pl,py,rb} "$USER_LOCAL_PREFIX/share/john"/{relbench,benchmark-unify,mailer,makechr} "$USER_LOCAL_PREFIX_BIN" >/dev/null || true
   fi
 
   popd 1>/dev/null
   popd 1>/dev/null
-  rm -rf "${DEPS_INSTALL_PATH/$s_name_l:?/}" 1>/dev/null
+  rm -rf -- "$build_dir"
+  untrack_install_path "$build_dir"
   print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" -h 2>/dev/null | head -n1 | cut -d' ' -f-4)'"
 
   # Remove build dependencies if any
@@ -306,9 +396,11 @@ install_john() {
 install_hashcat() {
   local s_name_l="hashcat"
   local s_name_u="HASHCAT"
+  local build_dir="${DEPS_INSTALL_PATH:?}/$s_name_l"
   print_info2 "\n🚀 $s_name_u :: install ${s_name_l}..."
   print_notes "   💡 current installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" --version 2>/dev/null | head -n1)'"
-  rm -rf "${DEPS_INSTALL_PATH/$s_name_l:?/}" 1>/dev/null
+  rm -rf -- "$build_dir"
+  track_install_path "$build_dir"
 
   # Define packages needed for build and install
   local packages_tools=(clinfo pocl-opencl-icd ocl-icd-libopencl1)
@@ -316,8 +408,8 @@ install_hashcat() {
   install_dependencies_needs packages_tools[@] packages_build[@]
 
   print_notes "   💡 Cloning ${s_name_l}..."
-  git clone -q "$VERSION_HASHCAT_G" "$DEPS_INSTALL_PATH/$s_name_l"
-  pushd "$DEPS_INSTALL_PATH/$s_name_l" 1>/dev/null
+  git clone -q "$VERSION_HASHCAT_G" "$build_dir"
+  pushd "$build_dir" 1>/dev/null
   [[ $INSTALL_SOURCE_FROM == 'release' ]] && git checkout -q "$VERSION_HASHCAT"
 
   print_notes "   💡 Build and install ${s_name_l}..."
@@ -325,13 +417,14 @@ install_hashcat() {
   make -sj"$(nproc)" SHARED=1 1>/dev/null
   make install PREFIX="$USER_LOCAL_PREFIX" 1>/dev/null
   popd 1>/dev/null
-  rm -rf "${DEPS_INSTALL_PATH/$s_name_l:?/}" 1>/dev/null
+  rm -rf -- "$build_dir"
+  untrack_install_path "$build_dir"
   print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" --version 2>/dev/null | head -n1)'"
 
   # Remove build dependencies if any
   install_dependencies_needs_rm
 
-  if ! clinfo | grep -q 'Device'; then
+  if ! grep -q 'Device' < <(clinfo); then
     print_warn "   ⚠️ No OpenCL devices found! Hashcat may not function correctly."
   fi
 
@@ -342,7 +435,9 @@ install_hashcat() {
 install_tio() {
   print_info2 "\n🚀 TIO :: install tio ..."
   print_notes "   💡 current installed version :: '$("$USER_LOCAL_PREFIX_BIN/tio" --version 2>/dev/null | head -n1)'"
-  rm -rf "$DEPS_INSTALL_PATH/tio" 1>/dev/null
+  local build_dir="${DEPS_INSTALL_PATH:?}/tio"
+  rm -rf -- "$build_dir"
+  track_install_path "$build_dir"
 
   # Define packages needed for build and install
   # shellcheck disable=SC2034
@@ -352,8 +447,8 @@ install_tio() {
   install_dependencies_needs packages_tools[@] packages_build[@]
 
   print_notes "   💡 Cloning tio..."
-  git clone -q "$VERSION_TIO_G" "$DEPS_INSTALL_PATH/tio"
-  pushd "$DEPS_INSTALL_PATH/tio" 1>/dev/null
+  git clone -q "$VERSION_TIO_G" "$build_dir"
+  pushd "$build_dir" 1>/dev/null
   [[ $INSTALL_SOURCE_FROM == 'release' ]] && git checkout -q "$VERSION_TIO"
 
   print_notes "   💡 Build and install tio..."
@@ -361,7 +456,8 @@ install_tio() {
   meson compile -C build 1>/dev/null
   meson install -C build 1>/dev/null
   popd 1>/dev/null
-  rm -rf "$DEPS_INSTALL_PATH/tio" 1>/dev/null
+  rm -rf -- "$build_dir"
+  untrack_install_path "$build_dir"
   print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/tio" --version 2>/dev/null | head -n1)'"
 
   # Remove build dependencies if any
@@ -454,7 +550,7 @@ usage() {
   print_info "     $0 -upc                                 Check installed tools for newer versions"
   print_info ""
   print_info "   ⚙️ Install flags:"
-  print_info "     -itools         --install-additional-tools       jq, nmap, cargo and Go tooling"
+  print_info "     -itools         --install-additional-tools       Select individual jq, nmap, Cargo and Go tools with fzf"
   print_info "     -itools-reverse --install-tools-reverse          Reverse-engineering tooling"
   print_info "     -itools-vuln    --install-tools-vulnerability    grype, trivy"
   print_info "     -itools-hard    --install-tools-hardening        syft, cnspec, dockle, maldet"

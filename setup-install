@@ -34,7 +34,7 @@ install_dependencies_additional() {
   local selections rc
   selections=$(fzf_multi_select "Select packages > " "📦 select packages (Tab to toggle, Enter to confirm):" select-all "${tools[@]}") || {
     rc=$?
-    [[ $rc -eq 130 ]] && { print_notes "   💡 selection cancelled, skipping"; sudo_drop; return 0; }
+    [[ $rc -eq 130 ]] && { print_notes "   💡 selection cancelled, skipping"; return 0; }
     return "$rc"
   }
 
@@ -57,6 +57,26 @@ install_dependencies_additional() {
   print_info2 "✅ DEPS :: base services installed!"
 }
 
+# HELPERS :: prepare the shared Python tool venv -------------------------------
+# Reuse ~/.venv when it already has pip; otherwise create it or seed pip.
+ensure_dev_venv() {
+  local venv_python="$HOME/.venv/bin/python"
+
+  if [[ ! -x "$venv_python" ]]; then
+    require_cmds python3 || return 1
+    run_quiet_hint "   ⏳ creating $HOME/.venv..." \
+      python3 -m venv --upgrade-deps "$HOME/.venv" || return 1
+  elif ! "$venv_python" -m pip --version >/dev/null 2>&1; then
+    run_quiet_hint "   ⏳ adding pip to $HOME/.venv..." \
+      "$venv_python" -m ensurepip --upgrade || return 1
+  fi
+
+  [[ -x "$venv_python" ]] && "$venv_python" -m pip --version >/dev/null 2>&1 || {
+    print_error "   ❌ Python venv at $HOME/.venv is not usable."
+    return 1
+  }
+}
+
 # DEPS :: dev ------------------------------------------------------------------
 install_dependencies_dev() {
   print_info2 "\n🚀 DEPS :: installing dev dependencies"
@@ -67,7 +87,7 @@ install_dependencies_dev() {
     "node:Node.js runtime (snap)"
     "rustup:Rust toolchain manager (snap)"
     "go:Go programming language (snap)"
-    "shellcheck:Shell script analyzer (snap)"
+    "shellcheck:Shell script analyzer (pip shellcheck-py)"
     "httpie:HTTPie API client (snap)"
     "python-dev:Python dev tools (pip, venv) (apt)"
     "lazygit:Git TUI (go install)"
@@ -97,6 +117,8 @@ install_dependencies_dev() {
 
   local sel
   local -a apt_pkgs=()
+  local need_venv=0
+  local venv_ready=0
 
   print_notes ""
   print_notes "   ⚙️  phase 1 :: install packages"
@@ -105,18 +127,33 @@ install_dependencies_dev() {
       node)       print_notes "   📦 node       :: snap (classic)";        snap_install node --classic ;;
       rustup)     print_notes "   📦 rustup     :: snap (classic)";        snap_install rustup --classic ;;
       go)         print_notes "   📦 go         :: snap (classic)";        snap_install go --classic ;;
-      shellcheck) print_notes "   📦 shellcheck :: snap";                 snap_install shellcheck ;;
       httpie)     print_notes "   📦 httpie     :: snap";                 snap_install httpie ;;
       python-dev) print_notes "   📦 python-dev :: apt (pip, venv, dev)"; apt_pkgs+=(python3-pip python3-venv python3-dev) ;;
     esac
   done
+
+  for sel in "${selections_arr[@]}"; do
+    case "$sel" in
+      shellcheck | uv-prek) need_venv=1 ;;
+    esac
+  done
+  if [[ -x "$HOME/.venv/bin/python" ]] &&
+    "$HOME/.venv/bin/python" -m pip --version >/dev/null 2>&1; then
+    venv_ready=1
+  fi
+  # Creating a venv needs the distro's venv package; use an existing pip-ready
+  # ~/.venv as-is instead of requiring python3-venv unnecessarily.
+  if [[ $need_venv -eq 1 && $venv_ready -eq 0 ]] &&
+    ! is_package_installed python3-venv &&
+    [[ " ${apt_pkgs[*]} " != *" python3-venv "* ]]; then
+    apt_pkgs+=(python3-venv)
+  fi
 
   if ((${#apt_pkgs[@]} > 0)); then
     apt_install "   ⏳ installing ${apt_pkgs[*]} (sudo may ask for your password)..." "${apt_pkgs[@]}" || return 1
   fi
 
   sudo_drop
-
   print_notes ""
   print_notes "   ⚙️  phase 2 :: configure tools"
   for sel in "${selections_arr[@]}"; do
@@ -134,14 +171,17 @@ install_dependencies_dev() {
           run_quiet go install github.com/jesseduffield/lazygit@latest
         fi
         ;;
+      shellcheck)
+        print_notes "   ⚙️ shellcheck :: install shellcheck-py into $HOME/.venv and link it into $USER_LOCAL_PREFIX_BIN"
+        ensure_dev_venv || return 1
+        run_quiet "$HOME/.venv/bin/python" -m pip install --upgrade shellcheck-py
+        mkdir -p "$USER_LOCAL_PREFIX_BIN"
+        ln -sf "$HOME/.venv/bin/shellcheck" "$USER_LOCAL_PREFIX_BIN/shellcheck"
+        ;;
       uv-prek)
-        if ! command -v python3 &>/dev/null; then
-          print_error "   ❌ uv-prek    :: 'python3' not found - select 'python-dev' or install it manually"
-        else
-          print_notes "   ⚙️ uv-prek    :: create $HOME/.venv (with upgraded pip) and install uv + prek"
-          run_quiet python3 -m venv --upgrade-deps "$HOME/.venv"
-          run_quiet "$HOME/.venv/bin/python" -m pip install uv prek
-        fi
+        print_notes "   ⚙️ uv-prek    :: reuse or create $HOME/.venv and install uv + prek"
+        ensure_dev_venv || return 1
+        run_quiet "$HOME/.venv/bin/python" -m pip install uv prek
         ;;
     esac
   done
@@ -161,7 +201,7 @@ install_dependencies_dev() {
       go)         print_notes "      go         :: $(installed_version go version)" ;;
       shellcheck)
         # `shellcheck --version` starts with a tagline, so read its version field.
-        shellcheck_version=$(shellcheck --version 2>/dev/null | sed -n 's/^version: //p')
+        shellcheck_version=$("$HOME/.venv/bin/shellcheck" --version 2>/dev/null | sed -n 's/^version: //p')
         print_notes "      shellcheck :: ${shellcheck_version:-not installed}"
         ;;
       httpie)     print_notes "      httpie     :: $(installed_version httpie --version)" ;;
@@ -187,25 +227,32 @@ install_ghostty() {
   print_info2 "\n🚀 GHOSTTY :: install ghostty..."
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/ghostty" --version)'"
 
-  # blueprint-compiler is a Python tool and pip/uv install into the user
-  # prefix, so it has to be on PATH for the build.
   export PATH="$USER_LOCAL_PREFIX_BIN:$PATH"
 
   local packages_tools=(libgtk4-layer-shell0)
+  if ! command -v uv >/dev/null 2>&1 && ! command -v pip3 >/dev/null 2>&1; then
+    packages_tools+=(python3-pip)
+  fi
+  local zig_command zig_version
+  local zig_dir="$DEPS_INSTALL_PATH/zig"
+  local zig_archive="$DEPS_INSTALL_PATH/zig.tar.xz"
   local packages_build=(curl git libgtk-4-dev libgtk4-layer-shell-dev libadwaita-1-dev gettext libxml2-utils)
+  track_install_path "$zig_dir" "$zig_archive"
+  rm -rf -- "$zig_dir"
+  rm -f -- "$zig_archive"
   install_dependencies_needs packages_tools[@] packages_build[@]
   install_python_package blueprint-compiler blueprint-compiler 0.20.0 || return 1
 
   print_notes "   📦 downloading zig binary..."
-  curl -L -so "$DEPS_INSTALL_PATH/zig.tar.xz" "$VERSION_ZIG_URL"
-  mkdir -p "$DEPS_INSTALL_PATH/zig"
-  tar xf "$DEPS_INSTALL_PATH/zig.tar.xz" -C "$DEPS_INSTALL_PATH/zig" --strip-components=1
-  zig_command="$DEPS_INSTALL_PATH/zig/zig"
-  local zig_version
+  curl -L -so "$zig_archive" "$VERSION_ZIG_URL"
+  mkdir -p "$zig_dir"
+  tar xf "$zig_archive" -C "$zig_dir" --strip-components=1
+  zig_command="$zig_dir/zig"
   zig_version="$("$zig_command" version 2>/dev/null | awk '{print $1}')"
   print_notes "   💡 building with zig $zig_version"
 
   print_notes "   📦 cloning ghostty..."
+  track_install_path "$DEPS_INSTALL_PATH/ghostty"
   clone_repo "$VERSION_GHOSTTY_REPO" "$DEPS_INSTALL_PATH/ghostty" "$VERSION_GHOSTTY"
   pushd "$DEPS_INSTALL_PATH/ghostty" 1>/dev/null
 
@@ -213,7 +260,9 @@ install_ghostty() {
   # sed -i -e "s|$GHOSTTY_ITERM_RO|$GHOSTTY_ITERM_RN|g" -e "s|$GHOSTTY_ITERM_ROH|$GHOSTTY_ITERM_RNH|g" ./build.zig.zon
   "$zig_command" build -p "$USER_LOCAL_PREFIX" -Doptimize=ReleaseFast 1>/dev/null
   popd 1>/dev/null
-  rm -rf "$DEPS_INSTALL_PATH/ghostty" 1>/dev/null
+  rm -rf "$DEPS_INSTALL_PATH/ghostty" "$zig_dir"
+  rm -f "$zig_archive"
+  clear_install_paths
   refresh_desktop_caches "" "$USER_LOCAL_PREFIX/share/applications"
 
   if command -v gsettings &>/dev/null; then
@@ -252,6 +301,7 @@ install_nvim() {
   install_dependencies_needs packages_tools[@] packages_build[@]
 
   print_notes "   📦 cloning nvim..."
+  track_install_path "$DEPS_INSTALL_PATH/nvim"
   clone_repo "$VERSION_NVIM_REPO" "$DEPS_INSTALL_PATH/nvim" "$VERSION_NVIM"
   pushd "$DEPS_INSTALL_PATH/nvim" 1>/dev/null
 
@@ -261,6 +311,7 @@ install_nvim() {
   make install 1>/dev/null
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/nvim" 1>/dev/null
+  clear_install_paths
 
   install_dependencies_needs_rm
   print_notes "   💡 install 'node' for Mason plugin support"
@@ -279,6 +330,7 @@ install_zsh() {
     install_dependencies_needs packages_tools[@] packages_build[@]
 
     print_notes "   📦 cloning zsh..."
+    track_install_path "$DEPS_INSTALL_PATH/zsh"
     clone_repo "$VERSION_ZSH_REPO" "$DEPS_INSTALL_PATH/zsh" "$VERSION_ZSH"
     pushd "$DEPS_INSTALL_PATH/zsh" 1>/dev/null
 
@@ -289,12 +341,12 @@ install_zsh() {
     make install 1>/dev/null
     popd 1>/dev/null
     rm -rf "$DEPS_INSTALL_PATH/zsh" 1>/dev/null
+    clear_install_paths
   else
     print_notes "   📦 installing zsh..."
     apt_install "   ⏳ installing zsh..." zsh || return 1
   fi
   sudo_drop
-
   local zsh_install_bin_path
   zsh_install_bin_path=$(command -v zsh || echo "/usr/bin/zsh")
 
@@ -322,6 +374,7 @@ install_tmux() {
   install_dependencies_needs packages_tools[@] packages_build[@]
 
   print_notes "   📦 cloning tmux..."
+  track_install_path "$DEPS_INSTALL_PATH/tmux"
   clone_repo "$VERSION_TMUX_REPO" "$DEPS_INSTALL_PATH/tmux" "$VERSION_TMUX"
   pushd "$DEPS_INSTALL_PATH/tmux" 1>/dev/null
   bash ./autogen.sh 1>/dev/null
@@ -332,6 +385,7 @@ install_tmux() {
   make install 1>/dev/null
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/tmux" 1>/dev/null
+  clear_install_paths
 
   install_dependencies_needs_rm
 
@@ -351,6 +405,7 @@ install_btop() {
   install_dependencies_needs packages_tools[@] packages_build[@]
 
   print_notes "   📦 cloning btop..."
+  track_install_path "$DEPS_INSTALL_PATH/btop"
   clone_repo "$VERSION_BTOP_REPO" "$DEPS_INSTALL_PATH/btop" "$VERSION_BTOP"
   pushd "$DEPS_INSTALL_PATH/btop" 1>/dev/null
 
@@ -362,6 +417,7 @@ install_btop() {
     print_notes "   📦 cloning and building rocm..."
     rm -rf "$rocm_dir" "$rocm_src" 1>/dev/null
     mkdir -p lib
+    track_install_path "$rocm_src"
     git -c advice.detachedHead=false clone -q -b "$VERSION_RSMI" "$VERSION_RSMI_REPO" "$rocm_src"
     mv "$rocm_src/projects/$rocm_project" "$rocm_dir"
     rm -rf "$rocm_src" 1>/dev/null
@@ -378,6 +434,7 @@ install_btop() {
   make install PREFIX="$USER_LOCAL_PREFIX" 1>/dev/null
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/btop" 1>/dev/null
+  clear_install_paths
 
   local -a caps=(cap_perfmon cap_dac_read_search)
   local caps_label="CPU watts"
@@ -390,7 +447,6 @@ install_btop() {
   print_notes "   ⚙️ configuring btop with setcap for $caps_label access without sudo"
   $RUN_WITH_SUDO setcap "${caps_csv%,}+ep" "$USER_LOCAL_PREFIX_BIN/btop" 1>/dev/null
   sudo_drop
-
   install_dependencies_needs_rm
 
   print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/btop" -v)'"
@@ -410,7 +466,7 @@ install_hunk() {
 install_gh() {
   print_info2 "\n🚀 GH :: install GitHub CLI..."
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/gh" --version)'"
-  download_github_binary "$VERSION_GH_REPO" 'gh_.*_linux_amd64\.tar\.gz'
+  download_github_binary "$VERSION_GH_REPO" 'gh_.*_linux_amd64\.tar\.gz' "$USER_LOCAL_PREFIX_BIN" "$VERSION_GH"
   print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/gh" --version)'"
   print_info2 "✅ GH :: GitHub CLI installed!"
 }
@@ -435,13 +491,19 @@ install_input_linux() {
 
   print_notes "   ⬇️ downloading $asset_name..."
   mkdir -p "$DEPS_INSTALL_PATH" "$USER_LOCAL_PREFIX_BIN"
-  curl -fsSL "$asset_url" -o "$tmp_asset"
-  [[ -s "$tmp_asset" ]] || { print_error "❌ INPUT :: download produced empty file."; rm -f "$tmp_asset"; return 1; }
+  track_install_path "$tmp_asset"
+  if ! curl -fsSL "$asset_url" -o "$tmp_asset"; then
+    print_error "❌ INPUT :: download failed."
+    return 1
+  fi
+  [[ -s "$tmp_asset" ]] || { print_error "❌ INPUT :: download produced empty file."; return 1; }
   install -Dm755 "$tmp_asset" "$target"
   rm -f "$tmp_asset"
+  untrack_install_path "$tmp_asset"
   print_notes "   ✅ installed $target"
 
   print_notes "   📌 extracting icon..."
+  track_install_path "$tmp_icon_dir"
   rm -rf "$tmp_icon_dir"
   mkdir -p "$tmp_icon_dir"
   pushd "$tmp_icon_dir" >/dev/null
@@ -454,6 +516,7 @@ install_input_linux() {
     print_notes "   ⚠️ could not extract icon from the AppImage"
   fi
   rm -rf "$tmp_icon_dir"
+  untrack_install_path "$tmp_icon_dir"
 
   print_notes "   📌 installing desktop entry -> $desktop_file"
   mkdir -p "$LN_INPUT_LINUX_APPLICATIONS"
@@ -521,6 +584,7 @@ install_openlogi() {
     fi
   else
     print_notes "   📦 cloning openlogi..."
+    track_install_path "$openlogi_dir"
     clone_repo "$VERSION_OPENLOGI_REPO" "$openlogi_dir" "$VERSION_OPENLOGI"
   fi
   pushd "$openlogi_dir" 1>/dev/null
@@ -615,6 +679,7 @@ install_openlogi() {
 
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/openlogi" 1>/dev/null
+  clear_install_paths
 
   install_dependencies_needs_rm
 
@@ -639,13 +704,26 @@ install_android_emulator() {
     print_info2 "📦 downloading Android command-line tools..."
     # https://developer.android.com/studio#command-line-tools-only
     # - https://dl.google.com/android/repository/commandlinetools-<os>-<version>_latest.zip
+    local sdk_archive="$ANDROID_HOME/cmdline-tools.zip"
+    local sdk_extract="$ANDROID_HOME/cmdline-tools/cmdline-tools"
+    local sdk_latest="$ANDROID_HOME/cmdline-tools/latest"
+    if [[ -e "$sdk_latest" || -L "$sdk_latest" ]]; then
+      print_error "❌ ANDROID :: incomplete command-line tools at $sdk_latest; move it aside and retry."
+      return 1
+    fi
+    track_install_path "$sdk_archive" "$sdk_extract"
+    rm -f "$sdk_archive"
+    rm -rf "$sdk_extract"
+    mkdir -p "$ANDROID_HOME/cmdline-tools"
     run_quiet_hint "⏳ downloading ~150 MB (commandlinetools), this can take a few minutes..." \
-      curl -fsSL "$ANDROID_HOME/cmdline-tools.zip" \
+      curl -fsSL -o "$sdk_archive" \
       https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
 
-    unzip -q "$ANDROID_HOME/cmdline-tools.zip" -d "$ANDROID_HOME/cmdline-tools"
-    mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-    rm "$ANDROID_HOME/cmdline-tools.zip"
+    unzip -q "$sdk_archive" -d "$ANDROID_HOME/cmdline-tools"
+    mv "$sdk_extract" "$sdk_latest"
+    rm -f "$sdk_archive"
+    untrack_install_path "$sdk_archive"
+    untrack_install_path "$sdk_extract"
   fi
 
   local sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -757,6 +835,7 @@ install_fonts() {
   for url in "${fonts_urls[@]}"; do
     file_name=$(basename "$url")
     temp_file="$DEPS_INSTALL_PATH/$file_name"
+    track_install_path "$temp_file"
 
     print_info2 "  ⬇️ downloading $file_name..."
     curl -fsL -o "$temp_file" "$url" || {
@@ -796,6 +875,7 @@ install_fonts() {
     esac
 
     rm -f "$temp_file"
+    untrack_install_path "$temp_file"
   done
 
   install_dependencies_needs_rm

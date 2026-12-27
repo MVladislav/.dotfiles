@@ -1,5 +1,5 @@
-#!/bin/usr/env bash
-# NOTE: inspired by <https://www.youtube.com/@yousuckatprogramming>
+#!/usr/bin/env bash
+# Optional terminal progress helpers. Source this file; it has no entry point.
 
 NC='\033[0m'         # No Color
 BRED='\033[1;31m'    # Red

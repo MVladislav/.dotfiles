@@ -3,7 +3,7 @@
 # Quickly access and manage VMs on Proxmox from a Linux terminal.
 # Uses Proxmox API, fzf for interactive selection, and virt-viewer for SPICE connections.
 
-PATH=/usr/bin:/usr/local/bin:/bin:/usr/sbin:/sbin
+PATH=/usr/bin:/usr/local/bin:/bin:/usr/sbin:/sbin:/snap/bin
 set -euo pipefail
 trap 'echo "ERROR: Unexpected error on line $LINENO (command: $BASH_COMMAND)." >&2' ERR
 
@@ -56,10 +56,13 @@ api_request() {
   local method="$2"
   local data="${3:-}"
 
-  curl -f -s -S -k -X "$method" \
-    -H "Authorization: PVEAPIToken=$PVE_API_USER=$PVE_TOKEN" \
-    ${data:+-d "$data"} \
-    "$url" || print_error "API request failed for URL: $url"
+  local -a curl_args=(
+    -f -s -S -k
+    -X "$method"
+    -H "Authorization: PVEAPIToken=$PVE_API_USER=$PVE_TOKEN"
+  )
+  [[ -n "$data" ]] && curl_args+=(-d "$data")
+  curl "${curl_args[@]}" "$url" || print_error "API request failed for URL: $url"
 }
 
 # Prompt for missing API credentials
@@ -181,6 +184,7 @@ manage_vm() {
 launch_spice() {
   local response
   local pve_tmp
+  local flatpak_app="org.virt_manager.virt-viewer"
   local spice_keys=(
     "secure-attention" "delete-this-file" "proxy" "type" "ca"
     "toggle-fullscreen" "title" "host" "password" "host-subject"
@@ -188,7 +192,11 @@ launch_spice() {
   )
 
   response=$(api_request "$PVE_PROTOCOL://$PVE_PROXY:$PVE_PORT/api2/json/nodes/$PVE_NODE/qemu/$PVE_VMID/spiceproxy" "POST" "proxy=$PVE_PROXY")
-  pve_tmp="$(mktemp).vv"
+  pve_tmp=$(mktemp --suffix=.vv "${TMPDIR:-/tmp}/vm-pve-spice.XXXXXX") || {
+    print_error "Could not create a temporary SPICE config."
+    # shellcheck disable=SC2317
+    return 1
+  }
 
   {
     echo "[virt-viewer]"
@@ -203,12 +211,21 @@ launch_spice() {
     echo "fullscreen=0"
   } > "$pve_tmp"
 
-  if false && command -v flatpak &>/dev/null && flatpak list | grep -q 'org.virt_manager.virt-viewer'; then
-    nohup flatpak run org.virt_manager.virt-viewer "$pve_tmp" >/dev/null 2>&1 &
-  elif command -v virt-viewer &>/dev/null; then
-    nohup remote-viewer --auto-resize=always "$pve_tmp" >/dev/null 2>&1 &
+  # Flatpak's sandbox cannot see arbitrary /tmp files. File forwarding grants
+  # this one .vv file through the document portal.
+  if command -v flatpak >/dev/null 2>&1 && flatpak info --show-ref "$flatpak_app" >/dev/null 2>&1; then
+    print_info "Launching SPICE with Flatpak Remote Viewer..."
+    nohup flatpak run --socket=pulseaudio --file-forwarding "$flatpak_app" @@ "$pve_tmp" @@ \
+      >/dev/null 2>&1 </dev/null &
+  elif command -v snap >/dev/null 2>&1 && snap list virt-viewer >/dev/null 2>&1; then
+    print_info "Launching SPICE with Snap Remote Viewer..."
+    nohup snap run virt-viewer "$pve_tmp" >/dev/null 2>&1 </dev/null &
+  elif command -v remote-viewer >/dev/null 2>&1; then
+    print_info "Launching SPICE with system Remote Viewer..."
+    nohup remote-viewer --auto-resize=always "$pve_tmp" >/dev/null 2>&1 </dev/null &
   else
-    print_error "virt-viewer is not installed. Install via Flatpak or your package manager."
+    rm -f "$pve_tmp"
+    print_error "Remote Viewer not found. Install without apt: flatpak install --user flathub org.virt_manager.virt-viewer"
   fi
 }
 
@@ -256,6 +273,8 @@ usage() {
   echo "Description:"
   echo "  Manage and connect to Proxmox VMs via SPICE."
   echo "  Uses fzf for interactive VM selection if no ID is provided."
+  echo "  Viewer preference: Flatpak, installed Snap, then system remote-viewer."
+  echo "  Flatpak install (user-only, no apt): flatpak install --user flathub org.virt_manager.virt-viewer"
   echo ""
   echo "Proxmox API User Setup:"
   echo "  To create a restricted API user for this script:"

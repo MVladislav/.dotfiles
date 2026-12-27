@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
+#
+# vm-diff-gsettings - snapshot gsettings, wait for UI changes, snapshot again
+# and diff the two states.
+#
+# Requirements: gsettings, diff, date
+#
+# Usage: vm-diff-gsettings [--help]
+#
 set -euo pipefail
-#
-# gsettings Tracker Script
-#
-# This script captures a snapshot of your current gsettings values,
-# waits for you to make UI changes, captures a new snapshot,
-# and then compares the two states.
-#
-# Requirements: gsettings, diff, bash
-#
-# Usage:
-#   ./gsettings_tracker.sh [--help]
-#
-# Options:
-#   -h, --help    Show this help message and exit
 
 # Check for required commands
 for cmd in gsettings diff date; do

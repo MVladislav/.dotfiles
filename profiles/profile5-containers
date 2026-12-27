@@ -9,11 +9,13 @@ if check_command_q docker; then
   docker-swarm-compose() {
     # Usage: docker-swarm-compose [-f <file> ...] [--env-file <file> ...]
     #                            [never|always|changed] <STACK_NAME>
-    #                            [--prune] [--dry-run|--config] [--show-warnings]
+    #                            [--prune] [--force-recreate] [--dry-run|--config]
+    #                            [--show-warnings]
     local COMPOSE_FILES=()
     local RESOLVE_IMAGE="never"
     local ENV_FILES=()
     local PRUNE=0
+    local FORCE_RECREATE=0
     local DRY_RUN=0
     local SHOW_WARNINGS=0
     local ARGS=()
@@ -43,6 +45,10 @@ if check_command_q docker; then
           PRUNE=1
           shift
           ;;
+        --force-recreate)
+          FORCE_RECREATE=1
+          shift
+          ;;
         --dry-run | --config)
           DRY_RUN=1
           shift
@@ -63,7 +69,7 @@ if check_command_q docker; then
           ;;
         -h | --help)
           echo "Usage: docker-swarm-compose [-f <file> ...] [--env-file <file> ...] [never|always|changed] <STACK_NAME>" >&2
-          echo "       [--prune] [--dry-run|--config] [--show-warnings]" >&2
+          echo "       [--prune] [--force-recreate] [--dry-run|--config] [--show-warnings]" >&2
           return 0
           ;;
         *)
@@ -106,7 +112,12 @@ if check_command_q docker; then
     # 5) Stack name is required unless --dry-run
     if [[ "$DRY_RUN" -eq 0 && "${#ARGS[@]}" -lt 1 ]]; then
       echo "Usage: docker-swarm-compose [-f <file> ...] [--env-file <file> ...] [never|always|changed] <STACK_NAME>" >&2
-      echo "       [--prune] [--dry-run|--config] [--show-warnings]" >&2
+      echo "       [--prune] [--force-recreate] [--dry-run|--config] [--show-warnings]" >&2
+      return 1
+    fi
+
+    if [[ "$DRY_RUN" -eq 1 && "$FORCE_RECREATE" -eq 1 ]]; then
+      echo "Error: --force-recreate cannot be used with --dry-run or --config." >&2
       return 1
     fi
 
@@ -189,14 +200,23 @@ if check_command_q docker; then
       rc=$?
     fi
 
-    # Filter known benign compose/swarm warnings; keep real errors.
+    # Filter known Compose warnings about Swarm-only fields; keep other warnings and errors.
     if [[ "$SHOW_WARNINGS" -eq 0 ]]; then
-      grep -v -E 'level=warning.*(Swarm (services|mode|scheduler)|routing mesh|not supported outside Swarm mode|rolling updates in Swarm mode)|Ignoring unsupported options:' "$TMP_STDERR" >&2 || true
+      grep -v -E '^(WARN(\[[^]]+\])? |.*level=warning.*).*(Swarm (services|mode|scheduler)|routing mesh|not supported outside Swarm mode|rolling updates in Swarm mode)|Ignoring unsupported options:' "$TMP_STDERR" >&2 || true
     else
       cat "$TMP_STDERR" >&2
     fi
 
     rm -f "$TMP_STDERR"
+    if [[ "$rc" -eq 0 && "$FORCE_RECREATE" -eq 1 ]]; then
+      local service_names service
+      service_names="$(docker stack services --format '{{.Name}}' "$STACK_NAME")" || return 1
+      while IFS= read -r service; do
+        [[ -z "$service" ]] && continue
+        echo "Forcing recreation of service '$service'..."
+        docker service update --force --detach=false --quiet "$service" || return 1
+      done <<<"$service_names"
+    fi
     return "$rc"
   }
 

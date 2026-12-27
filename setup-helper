@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 PATH="/usr/bin/:/usr/local/bin/:/bin:/usr/sbin/:/sbin:/snap/bin/:$HOME/.local/bin"
 set -euo pipefail
-trap 'echo -e "${BRED}ERROR: Unexpected error on line $LINENO (command: $BASH_COMMAND).${NC}" >&2' ERR
+# Installers register temporary paths/dependencies for cleanup on failure or exit.
+trap 'setup_error_cleanup "$?" "$BASH_COMMAND" "$LINENO"' ERR
+trap 'setup_exit_cleanup' EXIT
 
 # ******************************************************************************
 
 RUN_WITH_SUDO=''
 IS_SUDO_INSTALL=0
+SUDO_CLEANUP_ENABLED=0
 if command -v sudo &>/dev/null; then
   RUN_WITH_SUDO=sudo
   IS_SUDO_INSTALL=1
@@ -32,6 +35,8 @@ USER_LOCAL_PREFIX="${HOME}/.local"
 USER_LOCAL_PREFIX_BIN="$USER_LOCAL_PREFIX/bin"
 
 DEPS_PACKAGES_TO_REMOVE=()
+DEPS_REMOVAL_ATTEMPTED=0
+ACTIVE_INSTALL_PATHS=()
 
 # apt env: `env` runs as the sudo'ed command so these actually reach apt. sudo
 # strips the environment; without them debconf opens a dialog and maintainer
@@ -122,7 +127,15 @@ require_cmds() {
 
 # HELPERS :: package installed? ------------------------------------------------
 is_package_installed() {
-  dpkg-query -s "$1" 2>/dev/null | grep -q '^Status: .* installed$'
+  grep -q '^Status: .* installed$' < <(dpkg-query -s "$1" 2>/dev/null)
+}
+
+# HELPERS :: CPU feature check --------------------------------------------------
+# True when the host advertises <flag> in /proc/cpuinfo, e.g. avx or avx2.
+# Non-x86 hosts and unknown flags return false.
+cpu_has_flag() {
+  local flag="$1"
+  [[ -r /proc/cpuinfo ]] && grep -qw "$flag" /proc/cpuinfo
 }
 
 # HELPERS :: apt update --------------------------------------------------------
@@ -254,13 +267,14 @@ github_api() {
 
 install_dependencies_needs() {
   DEPS_PACKAGES_TO_REMOVE=()
+  DEPS_REMOVAL_ATTEMPTED=0
 
   local -n tools_ref="${1%\[@\]}"
   local -n build_ref="${2%\[@\]}"
   local packages_tools=("${tools_ref[@]}")
   local packages_build=("${build_ref[@]}")
 
-  local packages_to_install=()
+  local packages_to_install=() packages_to_remove=()
   local pkg
 
   # Check packages_tools: install if missing, but never mark for removal.
@@ -274,7 +288,7 @@ install_dependencies_needs() {
   for pkg in "${packages_build[@]}"; do
     if ! is_package_installed "$pkg"; then
       packages_to_install+=("$pkg")
-      DEPS_PACKAGES_TO_REMOVE+=("$pkg")
+      packages_to_remove+=("$pkg")
     fi
   done
 
@@ -285,11 +299,16 @@ install_dependencies_needs() {
   fi
 
   print_notes "   📥 Packages to install: [${packages_to_install[*]}]"
-  [[ ${#DEPS_PACKAGES_TO_REMOVE[@]} -gt 0 ]] && print_notes "   📥 Packages to remove afterward: [${DEPS_PACKAGES_TO_REMOVE[*]}]"
+  [[ ${#packages_to_remove[@]} -gt 0 ]] &&
+    print_notes "   📥 Packages to remove afterward: [${packages_to_remove[*]}]"
 
   apt_update || return 1
-  apt_install "   ⏳ installing build dependencies, this can take a minute..." "${packages_to_install[@]}" || return 1
-  [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
+  if ! apt_install "   ⏳ installing build dependencies, this can take a minute..." "${packages_to_install[@]}"; then
+    print_notes "   ⚠️ apt install failed; skipping automatic build-dependency removal because the package transaction may be incomplete."
+    return 1
+  fi
+  DEPS_PACKAGES_TO_REMOVE=("${packages_to_remove[@]}")
+  sudo_drop
   print_notes "   📥 Build dependencies installed"
 }
 
@@ -300,11 +319,64 @@ install_dependencies_needs_rm() {
   fi
 
   print_notes "   📥 Removing build dependencies: [${DEPS_PACKAGES_TO_REMOVE[*]}]..."
+  DEPS_REMOVAL_ATTEMPTED=1
   apt_remove "   ⏳ removing packages (sudo may ask for your password)..." "${DEPS_PACKAGES_TO_REMOVE[@]}" || return 1
 
-  [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
+  sudo_drop
   print_notes "   📥 Packages removed: [${DEPS_PACKAGES_TO_REMOVE[*]}]"
   DEPS_PACKAGES_TO_REMOVE=()
+  DEPS_REMOVAL_ATTEMPTED=0
+}
+
+# HELPERS :: track temporary installer paths ----------------------------------
+track_install_path() {
+  ACTIVE_INSTALL_PATHS+=("$@")
+}
+
+untrack_install_path() {
+  local target="$1" path
+  local -a remaining=()
+  for path in "${ACTIVE_INSTALL_PATHS[@]}"; do
+    [[ "$path" == "$target" ]] || remaining+=("$path")
+  done
+  ACTIVE_INSTALL_PATHS=("${remaining[@]}")
+}
+
+clear_install_paths() {
+  ACTIVE_INSTALL_PATHS=()
+}
+
+# HELPERS :: clean temporary install state -------------------------------------
+cleanup_install_state() {
+  local path
+  for path in "${ACTIVE_INSTALL_PATHS[@]}"; do
+    if [[ -z "$path" || "$path" == "/" || "$path" == "." || "$path" == ".." ]]; then
+      print_error "Refusing unsafe temporary install path: '$path'"
+      continue
+    fi
+    rm -rf -- "$path" || true
+  done
+  ACTIVE_INSTALL_PATHS=()
+  if ((${#DEPS_PACKAGES_TO_REMOVE[@]} > 0)) &&
+    [[ $DEPS_REMOVAL_ATTEMPTED -eq 0 ]]; then
+    install_dependencies_needs_rm || true
+  fi
+  [[ $SUDO_CLEANUP_ENABLED -eq 1 ]] && sudo_drop || true
+}
+
+# HELPERS :: clean temporary install state after an unhandled error ------------
+setup_error_cleanup() {
+  local status="$1" failed_command="$2" failed_line="$3"
+  trap - ERR EXIT
+  cleanup_install_state
+  print_error "ERROR: Unexpected error on line $failed_line (command: $failed_command)."
+  exit "$status"
+}
+
+# Also clean temporary state on Ctrl+C or other normal exit paths.
+setup_exit_cleanup() {
+  trap - EXIT
+  cleanup_install_state
 }
 
 # PY :: install a PyPI package into the user prefix ----------------------------
@@ -347,10 +419,11 @@ install_python_package() {
 }
 
 download_github_binary() {
-  # "Usage: download_github_binary <repo_url> <binary_regex> [output_dir]"
+  # Usage: download_github_binary <repo_url> <binary_regex> [output_dir] [release_tag]
   local repo_url="$1"
   local binary_regex="$2"
   local out_dir="${3:-$USER_LOCAL_PREFIX_BIN}"
+  local release_tag="${4:-}"
 
   if [[ -z "$repo_url" || -z "$binary_regex" ]]; then
     print_error "❌ Missing argument."
@@ -371,10 +444,19 @@ download_github_binary() {
     return 1
   fi
 
-  print_info2 "🚀 BINARY :: Fetching latest release for '$repo_path'..."
+  if [[ -n "$release_tag" ]]; then
+    print_info2 "🚀 BINARY :: Fetching '$repo_path' release '$release_tag'..."
+  else
+    print_info2 "🚀 BINARY :: Fetching latest release for '$repo_path'..."
+  fi
 
   # Get the asset URL matching regex
   local api_url="https://api.github.com/repos/$repo_path/releases/latest"
+  local release_label="latest release"
+  if [[ -n "$release_tag" ]]; then
+    api_url="https://api.github.com/repos/$repo_path/releases/tags/$release_tag"
+    release_label="release '$release_tag'"
+  fi
   local release_json
   release_json=$(github_api "$api_url") || {
     print_error "   ❌ Failed to fetch GitHub-api '$api_url'."
@@ -395,7 +477,7 @@ download_github_binary() {
   ' 2>/dev/null | head -n 1)
 
   if [[ -z "$asset_url" || "$asset_url" == "null" ]]; then
-    print_error "   ❌ No asset matching regex '$binary_regex' found in latest release."
+    print_error "   ❌ No asset matching regex '$binary_regex' found in $release_label."
     return 1
   fi
 
@@ -404,6 +486,7 @@ download_github_binary() {
   # Create temp dir and download asset
   local tmp_dir
   tmp_dir=$(mktemp -d)
+  track_install_path "$tmp_dir"
   local file_name="${asset_url##*/}"
 
   print_info2 "   ⬇️ Downloading to '$tmp_dir' dir..."
@@ -422,7 +505,7 @@ download_github_binary() {
   fi
   # Search for actual binary using `file` command
   bin_path=$(find "$tmp_dir" -type f | while read -r f; do
-    if file "$f" | grep -qE 'ELF|Mach-O|PE32'; then
+    if grep -qE 'ELF|Mach-O|PE32' < <(file "$f"); then
       echo "$f"
       break
     fi
@@ -442,6 +525,7 @@ download_github_binary() {
 
   # Cleanup
   rm -rf "$tmp_dir"
+  untrack_install_path "$tmp_dir"
 
   print_info2 "🚀 BINARY :: '$repo_path : $bin_name' installed!"
 }
@@ -643,8 +727,16 @@ report_pinned_version() {
 # HELPERS :: create symlink ----------------------------------------------------
 create_symlink() {
   local target="$1" link_name="$2"
+  [[ -n "$link_name" && "$link_name" != "/" && "$link_name" != "." && "$link_name" != ".." ]] || {
+    print_error "❌ Refusing unsafe symlink destination: '$link_name'"
+    return 1
+  }
   mkdir -p "$(dirname "$link_name")"
-  rm -f "$link_name"
+  if [[ -d "$link_name" && ! -L "$link_name" ]]; then
+    rm -rf -- "$link_name"
+  else
+    rm -f -- "$link_name"
+  fi
   ln -sf "$target" "$link_name"
 }
 
@@ -665,15 +757,22 @@ copy_config() {
   cp -f "$src" "$dest"
 }
 
-# HELPERS :: run if flag set ---------------------------------------------------
+# HELPERS :: dispatch when flag is set -----------------------------------------
+# Args: $1 toggle flag, $2 command, remaining args passed to the command.
+# Disabled flags are successful no-ops; enabled commands run as simple commands
+# so their failures propagate through the caller's `set -e`.
 run_if() {
-  local flag=$1
-  [[ $flag -eq 1 ]]
+  local flag="$1"
+  shift
+  [[ "$flag" -eq 1 ]] || return 0
+  "$@"
 }
 
 # HELPERS :: sudo drop ---------------------------------------------------------
 sudo_drop() {
-  [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
+  if [[ $IS_SUDO_INSTALL -eq 1 ]]; then
+    sudo -k
+  fi
 }
 
 # HELPERS :: persist an exported setting ---------------------------------------
@@ -683,13 +782,15 @@ persist_env_setting() {
   local name="$1"
   local value="$2"
   local file="${3:-"$HOME/.profile-secrets"}"
-  local line escaped
+  local encoded line sed_value
 
   mkdir -p "$(dirname "$file")"
   [[ -f "$file" ]] || : >"$file"
   chmod 600 "$file"
 
-  line="export ${name}=\"${value}\""
+  # Escape so the sourced file reproduces the value literally.
+  encoded=$(printf '%s' "$value" | sed 's/[\\"$`]/\\&/g')
+  line="export ${name}=\"${encoded}\""
   if grep -qxF "$line" "$file"; then
     export "${name}=${value}"
     return 0
@@ -697,8 +798,8 @@ persist_env_setting() {
 
   if grep -q "^export ${name}=" "$file"; then
     # Escape the replacement text so sed treats &, | and \ literally.
-    escaped=$(printf '%s' "$value" | sed 's/[\\&|]/\\&/g')
-    sed -i "s|^export ${name}=.*$|export ${name}=\"${escaped}\"|" "$file"
+    sed_value=$(printf '%s' "$encoded" | sed 's/[\\&|]/\\&/g')
+    sed -i "s|^export ${name}=.*$|export ${name}=\"${sed_value}\"|" "$file"
   else
     printf '%s\n' "$line" >>"$file"
   fi
@@ -750,7 +851,6 @@ install_udev_rules() {
       done
       $RUN_WITH_SUDO udevadm settle || true
     fi
-    sudo_drop
     print_notes "   ✅ udev rules installed ($dst)"
   else
     print_notes "   ⚠️ sudo not usable non-interactively; skipping udev rules."

@@ -54,7 +54,7 @@ report_installed_versions() {
   report_pinned_version openlogi "$VERSION_OPENLOGI" "-iolog" "$USER_LOCAL_PREFIX_BIN/openlogi" --version
   report_version_state input-linux "$VERSION_INPUT_LINUX" "-iin" \
     "$([[ -x "$USER_LOCAL_PREFIX_BIN/input-linux.AppImage" ]] && echo present || echo 'not installed')"
-  report_version_state gh "" "-igh" "$(installed_version "$USER_LOCAL_PREFIX_BIN/gh" --version)"
+  report_pinned_version gh "$VERSION_GH" "-igh" "$USER_LOCAL_PREFIX_BIN/gh" --version
   if [[ $INSTALL_SOURCE_FROM == source ]]; then
     report_pinned_version zsh "$VERSION_ZSH" "-izsh" zsh --version
   else
@@ -78,5 +78,6 @@ run_update_check() {
   check_for_newer_tag "$VERSION_INPUT_LINUX_REPO" "$VERSION_INPUT_LINUX" "Community" "releases"
   check_for_newer_tag "$VERSION_FONTS_REPO" "$VERSION_FONTS_RELEASE" "" "releases"
   check_for_newer_zig "$VERSION_ZIG_V"
+  check_for_newer_tag "$VERSION_GH_REPO" "$VERSION_GH" "^v[0-9]" "releases"
   report_installed_versions
 }

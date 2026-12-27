@@ -131,7 +131,7 @@ echo "  - alt → secondary / alternative endpoint"
 echo "  - sec → filtered / secure"
 echo "  - unf → unfiltered"
 echo "- Checking for IPv6 interfaces..."
-if ip a | grep -q 'inet6'; then
+if grep -q 'inet6' < <(ip a); then
   if dig -6 @2620:fe::9 example.com +tries=1 +retry=0 +timeout=3 >/dev/null 2>&1; then
     echo "  - IPv6 interface and connectivity detected, adding IPv6 DNS providers..."
     PROVIDERS_TO_TEST=("${PROVIDERSV4[@]}" "${PROVIDERSV6[@]}")

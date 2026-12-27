@@ -18,6 +18,10 @@ EOF
 [[ -f "./setup-helper" ]] || { echo 'ERROR: "./setup-helper" not found.'; exit 1; }
 source "./setup-helper"
 
+[[ -f "./setup-versions.conf" ]] || { echo 'ERROR: "./setup-versions.conf" not found.'; exit 1; }
+# shellcheck source=setup-versions.conf
+source "./setup-versions.conf"
+
 [[ -f "./setup-install" ]] || { echo 'ERROR: "./setup-install" not found.'; exit 1; }
 # shellcheck source=setup-install
 source "./setup-install"
@@ -69,31 +73,6 @@ RUN_INSTALL_GH=0
 
 RUN_UPDATE_CHECK=0
 RUN_UPDATE_SUBMODULES=0
-
-# CONFIG :: version pins -------------------------------------------------------
-VERSION_ZIG_V=0.17.1
-VERSION_ZIG_URL="https://ziglang.org/download/${VERSION_ZIG_V}/zig-x86_64-linux-${VERSION_ZIG_V}.tar.xz"
-VERSION_GHOSTTY=v1.4.0
-VERSION_GHOSTTY_REPO=https://github.com/ghostty-org/ghostty.git
-VERSION_NVIM=v0.12.6
-VERSION_NVIM_REPO=https://github.com/neovim/neovim.git
-VERSION_ZSH=zsh-5.9.2
-VERSION_ZSH_REPO=https://github.com/zsh-users/zsh.git
-VERSION_TMUX=3.8
-VERSION_TMUX_REPO=https://github.com/tmux/tmux.git
-VERSION_BTOP=v1.4.8
-VERSION_BTOP_REPO=https://github.com/aristocratos/btop.git
-VERSION_RSMI=rocm-7.2.4
-VERSION_RSMI_REPO=https://github.com/ROCm/rocm-systems.git
-VERSION_HUNK=v0.25.0
-VERSION_HUNK_REPO=https://github.com/modem-dev/hunk.git
-VERSION_OPENLOGI=v0.9.0
-VERSION_OPENLOGI_REPO=https://github.com/AprilNEA/OpenLogi.git
-VERSION_INPUT_LINUX=v1.1.0-Community
-VERSION_INPUT_LINUX_REPO=https://github.com/worklouder/input-linux
-VERSION_FONTS_RELEASE=v3.5.1
-VERSION_FONTS_REPO=https://github.com/ryanoasis/nerd-fonts
-VERSION_GH_REPO=https://github.com/cli/cli
 
 # CONFIG :: ghostty iTerm2 theme overrides -------------------------------------
 # GHOSTTY_ITERM_RO='https://github.com/mbadolato/iTerm2-Color-Schemes/releases/download/release-20251002-142451-4a5043e/ghostty-themes.tgz'
@@ -177,40 +156,41 @@ main() {
     exit 0
   fi
 
+  SUDO_CLEANUP_ENABLED=1
   sudo_drop
   mkdir -p "$HOME/.config" "$DEPS_INSTALL_PATH"
-  run_if $RUN_INSTALL_DEPENDENCIES_ADDITIONAL && install_dependencies_additional
-  run_if $RUN_INSTALL_DEPENDENCIES_DEV && install_dependencies_dev
+  run_if "$RUN_INSTALL_DEPENDENCIES_ADDITIONAL" install_dependencies_additional
+  run_if "$RUN_INSTALL_DEPENDENCIES_DEV" install_dependencies_dev
 
-  run_if $RUN_INSTALL_GHOSTTY && install_ghostty
-  run_if $RUN_INSTALL_NVIM && install_nvim
-  run_if $RUN_INSTALL_ZSH && install_zsh
-  run_if $RUN_INSTALL_TMUX && install_tmux
+  run_if "$RUN_INSTALL_GHOSTTY" install_ghostty
+  run_if "$RUN_INSTALL_NVIM" install_nvim
+  run_if "$RUN_INSTALL_ZSH" install_zsh
+  run_if "$RUN_INSTALL_TMUX" install_tmux
 
-  run_if $RUN_INSTALL_BTOP && install_btop
-  run_if $RUN_INSTALL_ANDROID && install_android_emulator
-  run_if $RUN_INSTALL_HUNK && install_hunk
-  run_if $RUN_INSTALL_OPENLOGI && install_openlogi
-  run_if $RUN_INSTALL_INPUT_LINUX && install_input_linux
+  run_if "$RUN_INSTALL_BTOP" install_btop
+  run_if "$RUN_INSTALL_ANDROID" install_android_emulator
+  run_if "$RUN_INSTALL_HUNK" install_hunk
+  run_if "$RUN_INSTALL_OPENLOGI" install_openlogi
+  run_if "$RUN_INSTALL_INPUT_LINUX" install_input_linux
 
-  run_if $RUN_SETUP_BIN && setup_bin
-  run_if $RUN_SETUP_GHOSTTY && setup_ghostty
-  run_if $RUN_SETUP_NVIM && setup_nvim
-  run_if $RUN_SETUP_ZED && setup_zed
-  run_if $RUN_SETUP_PROFILES && setup_profiles
-  run_if $RUN_SETUP_GITCONFIG && setup_gitconfig
+  run_if "$RUN_SETUP_BIN" setup_bin
+  run_if "$RUN_SETUP_GHOSTTY" setup_ghostty
+  run_if "$RUN_SETUP_NVIM" setup_nvim
+  run_if "$RUN_SETUP_ZED" setup_zed
+  run_if "$RUN_SETUP_PROFILES" setup_profiles
+  run_if "$RUN_SETUP_GITCONFIG" setup_gitconfig
 
-  run_if $RUN_SETUP_ZSH && setup_zsh
-  run_if $RUN_SETUP_TMUX && setup_tmux
-  run_if $RUN_SETUP_CODE && setup_code
-  run_if $RUN_SETUP_BTOP && setup_btop
-  run_if $RUN_SETUP_HUNK && setup_hunk
-  run_if $RUN_SETUP_OPENLOGI && setup_openlogi
+  run_if "$RUN_SETUP_ZSH" setup_zsh
+  run_if "$RUN_SETUP_TMUX" setup_tmux
+  run_if "$RUN_SETUP_CODE" setup_code
+  run_if "$RUN_SETUP_BTOP" setup_btop
+  run_if "$RUN_SETUP_HUNK" setup_hunk
+  run_if "$RUN_SETUP_OPENLOGI" setup_openlogi
 
-  run_if $RUN_INSTALL_CODE_EXT && install_code_ext
-  run_if $RUN_INSTALL_FONTS && install_fonts
+  run_if "$RUN_INSTALL_CODE_EXT" install_code_ext
+  run_if "$RUN_INSTALL_FONTS" install_fonts
 
-  run_if $RUN_INSTALL_GH && install_gh
+  run_if "$RUN_INSTALL_GH" install_gh
 
   print_info2 "\n✅ All finished!"
 }
@@ -288,6 +268,7 @@ usage() {
 
 # CLI :: parse args ------------------------------------------------------------
 parse_args() {
+  local key
   while [[ $# -gt 0 ]]; do
     key="$1"
     case $key in
