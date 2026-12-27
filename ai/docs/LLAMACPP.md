@@ -1,19 +1,59 @@
 # llama.cpp - local OpenAI-compatible server
 
-Everything is driven by two files:
+Configuration lives in three files:
 
-- `ai/setup-ai-llamacpp.conf` - the only file you normally edit (model catalog + knobs)
-- `ai/setup-ai-opencode.conf` - the opencode provider, **generated**, do not hand-edit
+- `ai/config/setup-ai-llamacpp.conf` - the file you normally edit (model catalog + knobs)
+- `ai/config/setup-ai-local-inference.conf` - shared paths, ports and provider defaults
+- `ai/config/setup-ai-opencode.conf` - the opencode provider, **generated**, do not hand-edit
 
 Runtime artifacts land in `~/.config/llamacpp/` (`llamacpp.env`, `models.ini`) and
-are served by `configs-single/llamacpp.service`, a systemd **user** unit.
+are served by `ai/systemd/llamacpp.service`, a systemd **user** unit.
+
+llama.cpp and Magnitude share one Hugging Face model cache:
+`$XDG_CACHE_HOME/huggingface/hub` (default `~/.cache/huggingface/hub`) is
+llama.cpp's `LLAMA_CACHE` and the `hub` store under Magnitude's
+`modelsDirectory` (`$XDG_CACHE_HOME/huggingface`). Setup adopts legacy
+`~/.magnitude/models/hub` and `~/.cache/llama.cpp` model trees into that
+location, adds the missing `refs/main` pointer Magnitude expects, and configures
+both services there, so a model downloaded by one tool is reused by the other
+instead of stored twice.
 
 ```sh
-bash setup-ai -ill        # build + install llama.cpp (once)
-bash setup-ai -sll -soc   # pick model + memory profile, wire it into opencode
+bash setup-ai -ill        # build + install llama.cpp and the llama downloader (once)
+bash setup-ai -sll -soc   # pick + download model, memory profile, wire it into opencode
 ```
 
-The server is API-only (no web UI) on `http://127.0.0.1:8080/v1`.
+`-ill` builds llama.cpp with OpenSSL/HTTPS support and installs the unified
+`llama` binary alongside `llama-server`/`llama-cli`. Re-run `-ill` after
+upgrading from an older build whose binaries cannot download from Hugging Face.
+
+The server is API-only by default on `http://127.0.0.1:8080/v1` and is
+loopback-only unless `LLAMACPP_HOST` is explicitly changed. `setup-ai -sll`
+asks whether to enable the built-in Llama Chat browser UI at
+`http://127.0.0.1:8080/`. It uses the same server bind and API key. The prompt
+only enables chat UI; it leaves host tools and MCP disabled. The browser UI is
+for Llama Chat sessions, not OpenCode sessions.
+
+Both local pickers show download state and can reclaim disk space, and both
+download the model you select:
+
+- `-sll` marks catalog entries `installed` or `not downloaded` from the shared
+  Hugging Face cache and offers removal of cached repos for models in the
+  llama.cpp catalog before the model picker. After selection it offers to
+  download the chosen model into the cache with `llama download`. Confirm the
+  prompt to install it now; if you skip, the model stays `not downloaded` and
+  router mode fetches it on the first request (HTTPS-enabled build required).
+  Because the cache is shared, removing a catalog repo also removes those files
+  for any other tool using the same repo; it only deletes repositories you
+  explicitly select.
+- `-smag` marks Magnitude's hardware-tested recommendations as installed and
+  offers removal of Magnitude-installed models with `magnitude models rm`
+  before choosing a model. Magnitude-managed models are removed through its CLI
+  rather than by deleting shared-cache directories directly.
+
+The catalogs are intentionally different: `-sll` uses the curated llama.cpp
+catalog in `ai/config/setup-ai-llamacpp.conf`, while `-smag` uses Magnitude's own
+hardware-tested recommendations. They do not have to contain the same models.
 
 ---
 
@@ -85,6 +125,51 @@ and is what makes the context solver correct.
 > `<quant>.` / `<quant>-` and **fails the download** when nothing matches, so a
 > typo is a loud error rather than a silent wrong-file fetch.
 
+### DeepSeek defaults by hardware
+
+With `LLAMACPP_MODELS_DEFAULT=auto`, `setup-ai -sll` chooses a model stage from
+system RAM and available GPU memory, then steps down if today's host-memory budget
+or disk cannot fit the resident weights, default-context KV cache, reserves and
+safety floor:
+
+| Total RAM      | Default stage | Q4_K_M weights |
+| -------------- | ------------- | -------------- |
+| under 12 GiB   | 1.5B          | 1.04 GiB       |
+| 12-24 GiB      | 7B            | 4.36 GiB       |
+| 24-48 GiB      | 14B           | 8.37 GiB       |
+| 48 GiB or more | 32B           | 18.48 GiB      |
+
+Qwen4-35B-A3B Q4_K_M takes priority with at least 96 GiB RAM and either an
+AVX/FMA CPU or 8 GiB free VRAM, or with at least 32 GiB RAM plus 16 GiB free VRAM
+reported by `llama-server --list-devices`. It downloads
+about 30.64 GiB; llama.cpp reports about 20.40 GiB resident with its Engram table
+lazy-loaded. The preset keeps `per_layer_token_embd` on CPU. It can use a
+7900 XTX plus large system RAM even when some layers spill to host memory. The
+installer prefers HIP/ROCm when available and otherwise auto-builds the Vulkan
+backend for detected GPUs. Model choice steps down if the live RAM or disk check
+says the preferred stage will not fit. Its hybrid attention has a 20 KiB/token
+f16 KV cache; the context picker offers up to the native 1M window only when the
+host/GPU memory budget allows it. The linear-attention state is a small fixed cost.
+
+Set `LLAMACPP_MODELS_DEFAULT` to one of the catalog IDs to pin a different picker
+default. The DeepSeek R1 tool-use Jinja template is copied from the llama.cpp
+version pinned by setup and used for the DeepSeek presets. llama.cpp still labels
+DeepSeek R1 tool calling experimental, so test actual OpenCode tool use; the
+1.5B stage is a constrained local fallback, not a strong coding agent.
+
+On the current 8 GiB J4125 host, setup sees no AVX/FMA and about 4.2 GiB available,
+so it preselects the 1.5B model. Expect slow CPU inference. Magnitude has its own
+hardware profiler and model recommender; `setup-ai -imag -smag -soc` installs its
+CLI, starts its user service, lets you choose a hardware recommendation,
+downloads that model, and merges the generated `magnitude` provider into
+OpenCode. Like `-sll`, `-smag` stages its provider in
+`~/.config/opencode/generated-providers/` for `-soc` to load, so it does not let
+Magnitude's connector write a legacy provider directly into OpenCode's config;
+running `-smag` alone reports that the provider is staged but not merged yet.
+Run `setup-ai -ill -sll -soc` on each target server: model
+selection uses that machine's own RAM and `llama-server --list-devices` output,
+not this example host's hardware.
+
 ### Context window - `LLAMACPP_CTX_CHOICES`, `LLAMACPP_CTX_DEFAULT`
 
 The offered sizes. `ctx_max` per model caps them (a model never gets offered
@@ -133,7 +218,10 @@ when the repo has one and enables image input over the API.
 
 Because router mode swaps weights in and out, size `LLAMACPP_MODELS_MAX` for your
 RAM: each resident model holds its own weights **and** its own KV cache. Keep
-`load-on-startup = false` (already set) so nothing loads at boot.
+`load-on-startup = false` (already set) so nothing loads at boot. Confirm the
+download prompt in `-sll` to install the selected model now; other catalog
+models stay unloaded and are downloaded on first request (needs the
+HTTPS-enabled build).
 
 ---
 
@@ -148,27 +236,33 @@ curl http://127.0.0.1:8080/v1/models     # what is actually served
 
 ### Accessing it from the console
 
+`setup-ai -sll` saves `LLAMACPP_API_KEY` in `~/.profile-secrets`, so new
+interactive shells load it automatically. If you need it in the current shell:
+
 ```sh
-# one-time: load the key into your shell
 export LLAMACPP_API_KEY=$(grep -vE '^[[:space:]]*(#|$)' ~/.config/llamacpp/api-key | head -n1)
+```
 
 # list models and whether each is loaded
+
 curl -s -H "Authorization: Bearer $LLAMACPP_API_KEY" \
-  http://127.0.0.1:8080/v1/models | jq -r '.data[] | "\(.id)\t\(.status.value)"'
+ http://127.0.0.1:8080/v1/models | jq -r '.data[] | "\(.id)\t\(.status.value)"'
 
 # chat (the model id is the preset section name, e.g. lfm25-2.6b@Q4_K_M)
+
 curl -s -X POST http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $LLAMACPP_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"lfm25-2.6b@Q4_K_M","messages":[{"role":"user","content":"hello"}]}'
-```
+ -H "Authorization: Bearer $LLAMACPP_API_KEY" \
+ -H 'Content-Type: application/json' \
+ -d '{"model":"lfm25-2.6b@Q4_K_M","messages":[{"role":"user","content":"hello"}]}'
+
+````
 
 Router mode routes by the `model` field, so **GET endpoints need `?model=`**:
 
 ```sh
 curl -H "Authorization: Bearer $LLAMACPP_API_KEY" \
   'http://127.0.0.1:8080/metrics?model=lfm25-2.6b@Q4_K_M'
-```
+````
 
 `/metrics` without it returns `400 model name is missing from the request`, which
 is expected, not a failure.
@@ -220,81 +314,81 @@ For a terminal chat without the HTTP server at all, `llama-cli` downloads and ru
 a model directly - it does not go through the router and does not use the service:
 
 ```sh
+export LLAMA_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/huggingface/hub"
+llama download -hf LiquidAI/LFM2.5-2.6B-GGUF:Q4_K_M --no-mmproj
 llama-cli -hf LiquidAI/LFM2.5-2.6B-GGUF:Q4_K_M -c 8192
 llama-bench -hf LiquidAI/LFM2.5-2.6B-GGUF:Q4_K_M -p 512
 ```
 
-Both share `LLAMA_CACHE`, so anything fetched once is reused. Running `llama-cli`
-while the service holds the same weights will fight over RAM - stop the unit first
-(`systemctl --user stop llamacpp`).
+`llama download` fetches only the GGUF into the cache without loading it into
+RAM; `-sll` uses it for the selected model.
 
-## Reaching it from other machines
+The service sets `LLAMA_CACHE` to that shared hub in `llamacpp.env`; set it in
+your shell too if you want manual `llama-cli`/`llama-bench` runs to reuse models
+already downloaded there instead of the default `~/.cache/llama.cpp`. Running
+`llama-cli` while the service holds the same weights will fight over RAM - stop
+the unit first (`systemctl --user stop llamacpp`).
 
-The bind address is chosen with `fzf` during `setup-ai -sll`, so you see what the
-machine actually owns instead of guessing:
+## Listener and access
 
-```
-> Which addresses may reach the API?
-  127.0.0.1          | local only | this machine
-  0.0.0.0            | all IPv4 interfaces | LAN + anything routable to this host
-  192.168.111.208    | ens18 | private address
-  172.17.0.1         | docker0 | private address
-```
+The server binds only to `127.0.0.1:8080` by default. `setup-ai -sll` does not
+prompt for a bind address and does not expose the service to the network; the
+local API is enough for OpenCode and other clients on this machine.
 
-The list is built from the host's global-scope IPv4 addresses, each labelled with
-its interface and whether it is `private`, `link-local` or `PUBLIC`, so an
-internet-routable address is obvious before you commit to it.
+For a deliberately shared server, change `LLAMACPP_HOST` in
+`ai/config/setup-ai-llamacpp.conf` to a specific address or `0.0.0.0`. This is an
+explicit override, not a setup prompt. Keep `LLAMACPP_API_KEY=1`: without a key,
+anything routable can spend this host's RAM and GPU and trigger a multi-GB model
+download. Setup reports the address scope and warns if a non-loopback bind has
+auth disabled. Put it behind a reverse proxy with TLS and source restrictions
+for anything beyond a trusted private network; do not expose llama-server
+directly to the wider internet.
 
-- **loopback** - only this machine (the default).
-- **a specific address** - only its own subnet; nothing else on the box listens.
-- **wildcard (`0.0.0.0`)** - every host that can route here.
-
-Re-run `setup-ai -sll` at any time to change it. `LLAMACPP_BIND` in
-`ai/setup-ai-llamacpp.conf` is only the value pre-selected in the picker.
-
-Keep `LLAMACPP_API_KEY=1` when you leave loopback. Without a key anything routable
-can spend this host's RAM and GPU, and can trigger a multi-GB model download. The
-setup warns if you bind a non-private address with auth disabled.
-
-Clients then use `http://<address>:8080/v1` with the same `Authorization: Bearer`
-header. For a terminal chat without the HTTP server at all, `llama-cli` downloads
-and runs a model directly - it does not go through the router and does not use
-the service:
-
-```sh
-llama-cli -hf LiquidAI/LFM2.5-2.6B-GGUF:Q4_K_M -c 8192
-llama-bench -hf LiquidAI/LFM2.5-2.6B-GGUF:Q4_K_M -p 512
-```
-
-Both share `LLAMA_CACHE`, so anything fetched once is reused. Running `llama-cli`
-while the service holds the same weights will fight over RAM - stop the unit first
-(`systemctl --user stop llamacpp`).
-
-To open it to the wider internet, put it behind a reverse proxy with TLS and
-restrict the source address - do not expose llama-server directly.
-
-> Clients configured locally (opencode, the verify command above) never use the
-> wildcard address: a `0.0.0.0` bind includes loopback, so they connect to
-> `127.0.0.1`. With a specific-address bind they must use that same address,
-> because nothing is listening on loopback in that case.
+Local clients (OpenCode, curl verification) connect to `127.0.0.1` for loopback
+and wildcard binds, or to the explicit bind address otherwise. Remote clients
+use `http://<address>:8080/v1` with the same `Authorization: Bearer` header.
 
 ### Authentication
 
 `LLAMACPP_API_KEY=1` (the default) generates a 48-char key on the first
 `setup-ai -sll` and stores it at `~/.config/llamacpp/api-key` with mode `600`. That
-file is the single source of truth and is never committed; the env file only
-references it via `LLAMA_ARG_API_KEY_FILE`. Rotate by deleting the file and
-re-running `setup-ai -sll`.
+file is the single source of truth and is never committed; the llama.cpp env
+file only references it via `LLAMA_ARG_API_KEY_FILE`, and setup copies it to
+`~/.profile-secrets` and the OpenCode service env. Rotate by deleting the file
+and re-running `setup-ai -sll`, which refreshes both copies.
 
 `/health` stays public by design (that is what health checks are for);
 everything else returns `401` without the header.
 
 opencode is wired to the same key through the config in
-`ai/setup-ai-opencode.conf`, which references `{env:LLAMACPP_API_KEY}` rather than
-embedding the secret. Export it from your shell profile:
+`ai/config/setup-ai-opencode.conf`, which references `{env:LLAMACPP_API_KEY}` rather than
+embedding the secret. OpenCode resolves that variable in its background service,
+not in your interactive shell, so `setup-ai -sll` both saves
+`LLAMACPP_API_KEY` in `~/.profile-secrets` and stores it in the OpenCode service
+environment with `opencode service set env`. Apply the result with:
 
 ```sh
-export LLAMACPP_API_KEY=$(grep -vE '^[[:space:]]*(#|$)' ~/.config/llamacpp/api-key | head -n1)
+opencode service restart
+```
+
+A key saved through `opencode auth login` for `llama.cpp` takes precedence over
+the provider's `{env:LLAMACPP_API_KEY}` reference, so `setup-ai -sll` also logs
+out any stored `llama.cpp` credentials from OpenCode before telling you to
+restart. To inspect or remove one manually:
+
+```sh
+opencode auth list --format json | jq '.[] | select(.id == "llama.cpp")'
+opencode auth logout llama.cpp <credential-id>
+```
+
+Rotating the key (deleting `~/.config/llamacpp/api-key` and re-running
+`setup-ai -sll`) updates both places. For an existing setup, store the key and
+restart the OpenCode service manually:
+
+```sh
+opencode service set env LLAMACPP_API_KEY \
+  "$(grep -vE '^[[:space:]]*(#|$)' ~/.config/llamacpp/api-key | head -n1)"
+opencode service restart
 ```
 
 ### Reading the logs
@@ -312,7 +406,8 @@ from loading:
 
 - `gguf_init_from_file: failed to open GGUF file '<repo>:<quant>'` - one per
   catalog model that is not downloaded yet. `/v1/models` shows it as `unloaded`
-  until a request names it, at which point it downloads and loads fine.
+  until a request names it, at which point it downloads (on a build with HTTPS
+  support) and loads fine.
 - `common_download_get_hf_plan: no GGUF files found in repository <repo>` -
   emitted for models that **are** cached. Confirmed non-fatal: the cached file is
   then used and the model loads normally.
@@ -331,11 +426,30 @@ In router mode the context size, KV type and slot count live in the preset `[*]`
 block rather than the env file, because the router passes them to each child as
 command line arguments. Setting both makes every child warn about the override.
 
+### OpenCode Web access
+
+`setup-ai -soc` offers explicit OpenCode Web access modes:
+
+- **Skip** - leave the current server state untouched.
+- **Local only** - bind `127.0.0.1` (loopback); only this computer can connect.
+- **Home private network** - bind a selected RFC1918 private IPv4 address so
+  other devices on the same home LAN can connect. Do not select this on public
+  or untrusted Wi-Fi.
+- **Remote via OpenTunnel** - opens an internet relay and exposes the OpenCode
+  server to the internet. This is clearly separated from LAN access and requires
+  an explicit `[y/N]` confirmation before pairing.
+
+Local and private-network modes print a one-time password-protected pairing link
+and QR code from `opencode pair`. The bind address is persisted with
+`opencode service set hostname`; inspect or change it later with
+`opencode service get` / `opencode service set hostname <addr>`.
+
 ### Hardening notes
 
 - CORS is derived from the bind address: `localhost` for loopback and wildcard
   binds, otherwise the single origin `http://<bind>:<port>`. It only affects
-  browsers - curl, opencode and the SDKs never send an `Origin` header.
+  browsers - curl, opencode and the SDKs never send an `Origin` header. The
+  default loopback bind therefore uses `localhost`.
 - Set `LLAMACPP_CORS_ORIGINS` to one exact origin if a page served from another
   host must call the API. **One value, not a comma list**: llama.cpp treats
   anything that is not `*` or `localhost` as a single literal header value, so a

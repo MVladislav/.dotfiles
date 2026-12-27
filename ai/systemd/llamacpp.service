@@ -29,8 +29,9 @@ Type=simple
 EnvironmentFile=%h/.config/llamacpp/llamacpp.env
 ExecStart=%h/.local/bin/llama-server
 
-# The first start downloads the GGUF from HuggingFace, which can take a long
-# time on a slow link - never let systemd give up or restart mid-download.
+# Model loading and first-time HuggingFace downloads can take a long time on a
+# slow link - never let systemd give up or restart mid-download. Router mode
+# starts without preloading any model; models are fetched on first use.
 TimeoutStartSec=0
 Restart=on-failure
 RestartSec=10
@@ -40,8 +41,8 @@ RestartSec=10
 Nice=-5
 IOSchedulingClass=idle
 
-# Hardening. Deliberately no ProtectSystem=strict: the server writes the model
-# cache under ~/.cache/llama.cpp at runtime.
+# Hardening. Deliberately no ProtectSystem=strict: the server writes the shared
+# Hugging Face model cache under ~/.cache/huggingface/hub at runtime.
 NoNewPrivileges=true
 PrivateTmp=true
 RestrictSUIDSGID=true

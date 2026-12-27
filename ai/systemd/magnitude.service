@@ -1,0 +1,14 @@
+[Unit]
+Description=Magnitude local inference service
+After=network.target
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+ExecStart=%h/.magnitude/bin/magnitude serve
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

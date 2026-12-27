@@ -196,6 +196,11 @@ existing package manager and preferred checks. Where applicable, verify:
 - responsive layout and keyboard/focus behavior;
 - no new console errors or obvious runtime warnings.
 
+When Playwright MCP or equivalent browser automation is available, inspect the
+running local preview rather than relying only on source or build output. Use an
+accessibility snapshot to understand controls and a screenshot to judge the
+visual layout; check the primary interaction and a narrow viewport when relevant.
+
 For persisted data, reload the page and restart the application to verify
 durability. For user-specific data or roles, test both allowed and denied access
 paths; do not infer security from the creator's own session. If a browser tool

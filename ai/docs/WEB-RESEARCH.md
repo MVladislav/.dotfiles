@@ -55,7 +55,7 @@ costs $0.01 per successful search and claims zero data retention.
    its environment and pins that provider. Several keys become `random`; no
    key leaves `websearch.provider` unset so `/connect` or the first-search
    picker keeps working.
-5. To pin a provider explicitly, set it in `ai/setup-ai-opencode.conf`:
+5. To pin a provider explicitly, set it in `ai/config/setup-ai-opencode.conf`:
 
    ```sh
    OPENCODE_CONFIG_WEBSEARCH="tavily"
@@ -104,7 +104,7 @@ source config instead.
 
 | File                                | Role                                        |
 | ----------------------------------- | ------------------------------------------- |
-| `ai/setup-ai-opencode.conf`         | permissions and `OPENCODE_CONFIG_WEBSEARCH` |
+| `ai/config/setup-ai-opencode.conf`  | permissions and `OPENCODE_CONFIG_WEBSEARCH` |
 | `setup-ai-config`                   | provider auto-detection and config merge    |
 | `~/.profile-secrets`                | provider keys, mode `600`, not in git       |
 | `~/.config/opencode/opencode.jsonc` | generated; do not hand-edit                 |

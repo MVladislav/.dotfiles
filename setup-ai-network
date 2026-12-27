@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+set -euo pipefail
+
+# HELPERS :: shared networking parsing ------------------------------------------
+# Address, interface, URL and port helpers used by the AI setup scripts.
+# Keeping these in one place means Magnitude, llama.cpp and OpenCode classify
+# and validate addresses the same way instead of duplicating awk/regex blocks.
+
+network_ipv4_valid() {
+  local addr="$1" octet
+  [[ "$addr" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  for octet in "${BASH_REMATCH[@]:1}"; do
+    (( 10#$octet <= 255 )) || return 1
+  done
+  return 0
+}
+
+# Prints: loopback | wildcard | private | cgnat | link-local | public
+network_ipv4_scope() {
+  local addr="$1"
+  case "$addr" in
+  localhost | 127.*) printf 'loopback\n' ;;
+  0.0.0.0 | :: | '[::]') printf 'wildcard\n' ;;
+  10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) printf 'private\n' ;;
+  100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) printf 'cgnat\n' ;;
+  169.254.*) printf 'link-local\n' ;;
+  *) printf 'public\n' ;;
+  esac
+}
+
+network_ipv4_is_rfc1918() {
+  [[ "$(network_ipv4_scope "$1")" == "private" ]]
+}
+
+network_ipv4_is_private() {
+  local scope
+  scope=$(network_ipv4_scope "$1")
+  [[ "$scope" == "private" || "$scope" == "cgnat" ]]
+}
+
+# One "addr|iface" line per global-scope IPv4 address on this host.
+# Falls back to hostname -I when iproute2 is unavailable or reports nothing.
+network_ipv4_rows() {
+  local addr iface any=0
+  if command -v ip >/dev/null 2>&1; then
+    while IFS='|' read -r addr iface; do
+      [[ -n "$addr" ]] || continue
+      any=1
+      printf '%s|%s\n' "$addr" "$iface"
+    done < <(command ip -4 -o addr show scope global 2>/dev/null |
+      awk '{ split($4, addr, "/"); print addr[1] "|" $2 }')
+  fi
+  if ((any == 0)); then
+    for addr in $(hostname -I 2>/dev/null); do
+      network_ipv4_valid "$addr" || continue
+      printf '%s|?\n' "$addr"
+    done
+  fi
+}
+
+# RFC1918 ("private") addresses on non-virtual interfaces. Used for LAN-only
+# access choices where containers, bridges and VPN interfaces must not leak in.
+network_lan_ipv4_rows() {
+  local addr iface
+  while IFS='|' read -r addr iface; do
+    [[ -n "$addr" ]] || continue
+    case "$iface" in
+    lo | docker* | br-* | veth* | virbr* | vnet* | podman* | cni* | flannel* | \
+      lxc* | lxd* | incus* | vmnet* | tun* | tap* | wg* | tailscale* | zt*) continue ;;
+    esac
+    network_ipv4_is_rfc1918 "$addr" || continue
+    printf '%s|%s\n' "$addr" "$iface"
+  done < <(network_ipv4_rows)
+}
+
+# Private or carrier-grade-NAT addresses on non-virtual interfaces.
+network_private_ipv4_rows() {
+  local addr iface
+  while IFS='|' read -r addr iface; do
+    [[ -n "$addr" ]] || continue
+    case "$iface" in
+    lo | docker* | br-* | veth* | virbr* | vnet* | podman* | cni* | flannel* | \
+      lxc* | lxd* | incus* | vmnet* | tun* | tap* | wg* | tailscale* | zt*) continue ;;
+    esac
+    network_ipv4_is_private "$addr" || continue
+    printf '%s|%s\n' "$addr" "$iface"
+  done < <(network_ipv4_rows)
+}
+
+# Extract a valid TCP/UDP port from a URL, or print the default.
+network_url_port() {
+  local url="$1" default="$2" port
+  if [[ "$url" =~ ^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*:([0-9]+)([/?#]|$) ]]; then
+    port="${BASH_REMATCH[1]}"
+  else
+    port=""
+  fi
+  if [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )); then
+    printf '%s\n' "$((10#$port))"
+  else
+    printf '%s\n' "$default"
+  fi
+}
+
+# Read a port from JSON at a trusted jq expression, clamped to 1-65535.
+# Args: <json file> <jq expression> <default>
+network_json_port() {
+  local file="$1" expr="$2" default="$3" port
+  if [[ -f "$file" ]] && command -v jq >/dev/null 2>&1; then
+    port=$(jq -r --argjson def "$default" \
+      "($expr) as \$v | if (\$v | type) == \"number\" and (\$v | floor) == \$v and \$v >= 1 and \$v <= 65535 then \$v else \$def end" \
+      "$file" 2>/dev/null) || port="$default"
+  else
+    port="$default"
+  fi
+  [[ "$port" =~ ^[0-9]+$ ]] || port="$default"
+  printf '%s\n' "$port"
+}

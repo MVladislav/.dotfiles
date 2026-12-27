@@ -25,6 +25,10 @@ EOF
 [[ -f "./setup-helper" ]] || { echo 'ERROR: "./setup-helper" not found.'; exit 1; }
 source "./setup-helper"
 
+[[ -f "./setup-versions.conf" ]] || { echo 'ERROR: "./setup-versions.conf" not found.'; exit 1; }
+# shellcheck source=setup-versions.conf
+source "./setup-versions.conf"
+
 # Let Ctrl+C / Esc during a long-running command (curl, cmake, ...) abort the
 # whole script instead of leaving a half-finished setup behind.
 trap 'echo -e "${BRED}⛔ Aborted by user (Ctrl+C/Esc).${NC}" >&2; exit 130' INT TERM
@@ -32,6 +36,18 @@ trap 'echo -e "${BRED}⛔ Aborted by user (Ctrl+C/Esc).${NC}" >&2; exit 130' INT
 [[ -f "./setup-ai-install" ]] || { echo 'ERROR: "./setup-ai-install" not found.'; exit 1; }
 # shellcheck source=setup-ai-install
 source "./setup-ai-install"
+
+[[ -f "./setup-ai-install-local-inference" ]] || { echo 'ERROR: "./setup-ai-install-local-inference" not found.'; exit 1; }
+# shellcheck source=setup-ai-install-local-inference
+source "./setup-ai-install-local-inference"
+
+[[ -f "./setup-ai-network" ]] || { echo 'ERROR: "./setup-ai-network" not found.'; exit 1; }
+# shellcheck source=setup-ai-network
+source "./setup-ai-network"
+
+[[ -f "./ai/config/setup-ai-local-inference.conf" ]] || { echo 'ERROR: "./ai/config/setup-ai-local-inference.conf" not found.'; exit 1; }
+# shellcheck source=ai/config/setup-ai-local-inference.conf
+source "./ai/config/setup-ai-local-inference.conf"
 
 [[ -f "./setup-ai-config" ]] || { echo 'ERROR: "./setup-ai-config" not found.'; exit 1; }
 # shellcheck source=setup-ai-config
@@ -41,13 +57,25 @@ source "./setup-ai-config"
 # shellcheck source=setup-ai-upc
 source "./setup-ai-upc"
 
-[[ -f "./ai/setup-ai-opencode.conf" ]] || { echo 'ERROR: "./ai/setup-ai-opencode.conf" not found.'; exit 1; }
-# shellcheck source=ai/setup-ai-opencode.conf
-source "./ai/setup-ai-opencode.conf"
+[[ -f "./ai/config/setup-ai-opencode.conf" ]] || { echo 'ERROR: "./ai/config/setup-ai-opencode.conf" not found.'; exit 1; }
+# shellcheck source=ai/config/setup-ai-opencode.conf
+source "./ai/config/setup-ai-opencode.conf"
 
-[[ -f "./ai/setup-ai-llamacpp.conf" ]] || { echo 'ERROR: "./ai/setup-ai-llamacpp.conf" not found.'; exit 1; }
-# shellcheck source=ai/setup-ai-llamacpp.conf
-source "./ai/setup-ai-llamacpp.conf"
+[[ -f "./ai/config/setup-ai-llamacpp.conf" ]] || { echo 'ERROR: "./ai/config/setup-ai-llamacpp.conf" not found.'; exit 1; }
+# shellcheck source=ai/config/setup-ai-llamacpp.conf
+source "./ai/config/setup-ai-llamacpp.conf"
+
+[[ -f "./setup-ai-config-local-inference" ]] || { echo 'ERROR: "./setup-ai-config-local-inference" not found.'; exit 1; }
+# shellcheck source=setup-ai-config-local-inference
+source "./setup-ai-config-local-inference"
+
+[[ -f "./setup-ai-config-magnitude" ]] || { echo 'ERROR: "./setup-ai-config-magnitude" not found.'; exit 1; }
+# shellcheck source=setup-ai-config-magnitude
+source "./setup-ai-config-magnitude"
+
+[[ -f "./setup-ai-config-llamacpp" ]] || { echo 'ERROR: "./setup-ai-config-llamacpp" not found.'; exit 1; }
+# shellcheck source=setup-ai-config-llamacpp
+source "./setup-ai-config-llamacpp"
 
 # ******************************************************************************
 
@@ -60,26 +88,19 @@ RUN_INSTALL_FILEBROWSER=0
 RUN_INSTALL_LLAMACPP=0
 RUN_INSTALL_LLAMACPP_VULKAN=0
 RUN_INSTALL_REA=0
+RUN_INSTALL_PLAYWRIGHT=0
+RUN_INSTALL_OPENVIKING=0
+RUN_INSTALL_MAGNITUDE=0
 
 RUN_SETUP_OPENCODE=0
 RUN_SETUP_HERDR=0
 RUN_SETUP_GH_DASH=0
 RUN_SETUP_FILEBROWSER=0
 RUN_SETUP_LLAMACPP=0
+RUN_SETUP_OPENVIKING=0
+RUN_SETUP_MAGNITUDE=0
 
 RUN_UPDATE_CHECK=0
-
-# CONFIG :: version pins -------------------------------------------------------
-VERSION_OPENCODE=v2.4.2
-VERSION_OPENCODE_REPO=https://github.com/anomalyco/opencode
-VERSION_HERDR=v0.9.5
-VERSION_HERDR_REPO=https://github.com/herdrdev/herdr
-VERSION_FILEBROWSER=v2.0.2-stable
-VERSION_FILEBROWSER_REPO=https://github.com/gtsteffaniak/filebrowser
-VERSION_GH=v2.105.0
-VERSION_GH_REPO=https://github.com/cli/cli
-VERSION_LLAMACPP=v1.0.0
-VERSION_LLAMACPP_REPO=https://github.com/ggml-org/llama.cpp
 
 # CONFIG :: paths --------------------------------------------------------------
 LN_OPENCODE="${LN_OPENCODE:-"$HOME/.config/opencode"}"
@@ -87,8 +108,14 @@ LN_HERDR="${LN_HERDR:-"$HOME/.config/herdr/config.toml"}"
 LN_GHDASH="${LN_GHDASH:-"$HOME/.config/gh-dash/config.yml"}"
 LN_FILEBROWSER="${LN_FILEBROWSER:-"$HOME/.config/filebrowser"}"
 FILEBROWSER_ROOT="${FILEBROWSER_ROOT:-"$HOME/projects"}"
-# systemd --user unit (linked into ~/.config/systemd/user, not a symlinked config)
+OPENVIKING_URL="${OPENVIKING_URL:-"http://127.0.0.1:1933"}"
+OPENVIKING_HOME="${OPENVIKING_HOME:-"$HOME/.openviking"}"
+OPENVIKING_CONF="${OPENVIKING_CONF:-"$OPENVIKING_HOME/ov.conf"}"
+OPENVIKING_CLI_CONF="${OPENVIKING_CLI_CONF:-"$OPENVIKING_HOME/ovcli.conf"}"
+# systemd --user units (linked into ~/.config/systemd/user, not symlinked configs)
 UNIT_LLAMACPP="${UNIT_LLAMACPP:-"$HOME/.config/systemd/user/$LLAMACPP_UNIT_NAME"}"
+UNIT_OPENVIKING="${UNIT_OPENVIKING:-"$HOME/.config/systemd/user/openviking.service"}"
+UNIT_MAGNITUDE="${UNIT_MAGNITUDE:-"$HOME/.config/systemd/user/$MAGNITUDE_UNIT_NAME"}"
 
 # ******************************************************************************
 
@@ -99,6 +126,8 @@ disable_setups() {
   RUN_SETUP_GH_DASH=0
   RUN_SETUP_FILEBROWSER=0
   RUN_SETUP_LLAMACPP=0
+  RUN_SETUP_OPENVIKING=0
+  RUN_SETUP_MAGNITUDE=0
 }
 
 # MAIN :: entry point ----------------------------------------------------------
@@ -109,25 +138,31 @@ main() {
     exit 0
   fi
 
+  SUDO_CLEANUP_ENABLED=1
   sudo_drop
 
-  run_if $RUN_INSTALL_OPENCODE && install_opencode
-  run_if $RUN_INSTALL_HERDR && install_herdr
-  run_if $RUN_INSTALL_GH && install_gh
-  run_if $RUN_INSTALL_GH_DASH && install_gh_dash
-  run_if $RUN_INSTALL_FILEBROWSER && install_filebrowser
-  run_if $RUN_INSTALL_LLAMACPP && install_llamacpp
-  run_if $RUN_INSTALL_REA && install_rea
+  run_if "$RUN_INSTALL_OPENCODE" install_opencode
+  run_if "$RUN_INSTALL_HERDR" install_herdr
+  run_if "$RUN_INSTALL_GH" install_gh
+  run_if "$RUN_INSTALL_GH_DASH" install_gh_dash
+  run_if "$RUN_INSTALL_FILEBROWSER" install_filebrowser
+  run_if "$RUN_INSTALL_LLAMACPP" install_llamacpp
+  run_if "$RUN_INSTALL_REA" install_rea
+  run_if "$RUN_INSTALL_PLAYWRIGHT" install_playwright_browser
+  run_if "$RUN_INSTALL_OPENVIKING" install_openviking
+  run_if "$RUN_INSTALL_MAGNITUDE" install_magnitude
   # https://github.com/aliasrobotics/cai
   # https://hermes-agent.nousresearch.com/docs/getting-started/installation
 
-  # llama.cpp config runs first: it generates OPENCODE_CONFIG_PROVIDER_LLAMACPP
-  # from the model the user just picked, which setup_opencode then merges.
-  run_if $RUN_SETUP_LLAMACPP && setup_llamacpp
-  run_if $RUN_SETUP_OPENCODE && setup_opencode
-  run_if $RUN_SETUP_HERDR && setup_herdr
-  run_if $RUN_SETUP_GH_DASH && setup_ghdash
-  run_if $RUN_SETUP_FILEBROWSER && setup_filebrowser
+  # Local inference configs run before OpenCode: llama.cpp and Magnitude stage
+  # their OpenCode providers before setup_opencode merges them.
+  run_if "$RUN_SETUP_LLAMACPP" setup_llamacpp
+  run_if "$RUN_SETUP_OPENVIKING" setup_openviking
+  run_if "$RUN_SETUP_MAGNITUDE" setup_magnitude_opencode
+  run_if "$RUN_SETUP_OPENCODE" setup_opencode
+  run_if "$RUN_SETUP_HERDR" setup_herdr
+  run_if "$RUN_SETUP_GH_DASH" setup_ghdash
+  run_if "$RUN_SETUP_FILEBROWSER" setup_filebrowser
 
   print_info2 "\n✅ All finished!"
 }
@@ -149,16 +184,21 @@ usage() {
   print_info "   🤖 Opencode (installs run first, then config):"
   print_info "     $0 -ioc -soc                          Install opencode, then write its config"
   print_info "     $0 -ioc -irea -soc                    Install opencode + REA CLI, then config"
-  print_info "     $0 -ill -sll -soc                     Build llama.cpp, pick model, then config"
+  print_info "     $0 -ill -sll -soc                     Build llama.cpp, pick + download model, then config"
   print_info "     $0 -ioc -irea -ill -sll -soc          One-shot new AI workstation (all of the above)"
   print_info "     $0 -irea -soc                         Update the pinned REA CLI, then config"
+  print_info "     $0 -ipw -soc                          Download headless Chromium, then configure Playwright MCP"
+  print_info "     $0 -iov -sov                          Install the OpenViking server + ov CLI, then configure it"
+  print_info "     $0 -ioc -imag -soc -smag              Install, start Magnitude, choose/download a model, then merge its OpenCode provider"
   print_info "     $0 -sll -soc                          Re-pick the llama.cpp model, then re-merge"
   print_info "     $0 -soc                               Rewrite config after keys/pins/skills change"
   print_info ""
-  print_info "     Run before -soc: -ill installs ~/.local/bin/llama-server, -sll"
-  print_info "     generates the llama.cpp provider that -soc merges, and -irea puts"
-  print_info "     the pinned CLI on PATH. -irea is optional: without it -soc falls"
-  print_info "     back to the pinned npx command. Set provider keys and"
+  print_info "     Run before -soc: -ill installs ~/.local/bin/llama-server and the"
+  print_info "     llama downloader, -sll generates the llama.cpp provider and offers"
+  print_info "     to download the selected model, -smag generates the Magnitude"
+  print_info "     provider, and -irea puts the pinned CLI on PATH. Combine each"
+  print_info "     provider setup with -soc so it can merge; -irea is optional: without"
+  print_info "     it -soc falls back to the pinned npx command. Set provider keys and"
   print_info "     GITHUB_TOKEN before -soc so the generated MCP/provider entries work."
   print_info ""
   print_info "   🧩 Other tools:"
@@ -174,15 +214,20 @@ usage() {
   print_info "     -ighd      --install-gh-dash                Install gh-dash (gh extension) + config"
   print_info "     -ifb       --install-filebrowser            Install filebrowser (Quantum fork) from releases"
   print_info "     -ill       --install-llamacpp               Build + install llama.cpp (CPU/OpenBLAS, auto-detect CUDA/ROCm/Vulkan)"
-  print_info "     -illv      --install-llamacpp-vulkan        Build + install llama.cpp with the Vulkan backend"
-  print_info "     -irea      --install-rea                    Install rea-agents, free engines, JDK and JADX bridge (see ai/REA.md)"
+  print_info "     -illv      --install-llamacpp-vulkan        Force a Vulkan build (otherwise auto-detect CUDA/ROCm/Vulkan)"
+  print_info "     -irea      --install-rea                    Install rea-agents, free engines, JDK and JADX bridge (see ai/docs/REA.md)"
+  print_info "     -ipw       --install-playwright-browser     Download Playwright Chromium to the user cache (no sudo)"
+  print_info "     -iov       --install-openviking             Install openviking and the ov CLI"
+  print_info "     -imag      --install-magnitude              Install pinned Magnitude CLI (user-only)"
   print_info ""
   print_info "   🔗 Setup flags (disabled by default):"
-  print_info "     -soc       --setup-opencode                 Create opencode config dir"
+  print_info "     -soc       --setup-opencode                 Configure OpenCode; optionally pair its Web UI"
+  print_info "     -sov       --setup-openviking               Configure openviking"
+  print_info "     -smag      --setup-magnitude-opencode       Start Magnitude, choose/download a model, stage its OpenCode provider, and choose browser access"
   print_info "     -shrd      --setup-herdr                    Create herdr config dir"
   print_info "     -sgd       --setup-gh-dash                  Create gh-dash config dir"
   print_info "     -sfb       --setup-filebrowser              Create filebrowser config + users (admin/readonly)"
-  print_info "     -sll       --setup-llamacpp                 Pick model/quant + KV-ctx profile, enable the API server"
+  print_info "     -sll       --setup-llamacpp                 Pick model/quant + KV-ctx profile (loopback only), offer model download, optionally enable Llama Chat UI"
   print_info "     -ds        --disable-setups                 Skip all symlink setups"
   print_info ""
   print_info "   🛠️ Meta flags:"
@@ -193,6 +238,7 @@ usage() {
 
 # CLI :: parse args ------------------------------------------------------------
 parse_args() {
+  local key
   while [[ $# -gt 0 ]]; do
     key="$1"
     case $key in
@@ -221,12 +267,27 @@ parse_args() {
     -irea | --install-rea)
       RUN_INSTALL_REA=1
       ;;
+    -ipw | --install-playwright-browser)
+      RUN_INSTALL_PLAYWRIGHT=1
+      ;;
+    -iov | --install-openviking)
+      RUN_INSTALL_OPENVIKING=1
+      ;;
+    -imag | --install-magnitude)
+      RUN_INSTALL_MAGNITUDE=1
+      ;;
     -illv | --install-llamacpp-vulkan)
       RUN_INSTALL_LLAMACPP=1
       RUN_INSTALL_LLAMACPP_VULKAN=1
       ;;
     -soc | --setup-opencode)
       RUN_SETUP_OPENCODE=1
+      ;;
+    -sov | --setup-openviking)
+      RUN_SETUP_OPENVIKING=1
+      ;;
+    -smag | --setup-magnitude-opencode)
+      RUN_SETUP_MAGNITUDE=1
       ;;
     -shrd | --setup-herdr)
       RUN_SETUP_HERDR=1

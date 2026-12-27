@@ -19,7 +19,11 @@ run_update_check() {
   check_for_newer_tag "$VERSION_GH_REPO" "$VERSION_GH" "^v[0-9]" "releases"
   check_for_newer_tag "$VERSION_FILEBROWSER_REPO" "$VERSION_FILEBROWSER" "stable$" "releases"
   check_for_newer_tag "$VERSION_LLAMACPP_REPO" "$VERSION_LLAMACPP" '^v[0-9]+\.[0-9]+\.[0-9]+$'
+  check_for_newer_tag "$VERSION_MAGNITUDE_REPO" "@magnitudedev/cli@$VERSION_MAGNITUDE" '^@magnitudedev/cli@' "releases"
   check_for_newer_npm "rea-agents" "$OPENCODE_CONFIG_MCP_REA_VERSION"
+  check_for_newer_npm "@playwright/mcp" "$OPENCODE_CONFIG_MCP_PLAYWRIGHT_VERSION"
+  check_for_newer_npm "playwright" "$OPENCODE_CONFIG_MCP_PLAYWRIGHT_BROWSER_VERSION"
+  check_for_newer_npm "@openviking/opencode-plugin" "$OPENCODE_CONFIG_PLUGIN_OPENVIKING_VERSION"
 
   print_notes ""
   print_notes "   🧩 REA"
@@ -39,15 +43,18 @@ report_installed_versions() {
   report_version_state filebrowser "$VERSION_FILEBROWSER" "-ifb" "$(filebrowser_version)"
   report_version_state llama.cpp "$VERSION_LLAMACPP" "-ill" "$(llamacpp_binary_version)"
   report_pinned_version gh "$VERSION_GH" "-igh" "$USER_LOCAL_PREFIX_BIN/gh" --version
+  report_pinned_version magnitude "$VERSION_MAGNITUDE" "-imag" "$HOME/.magnitude/bin/magnitude" --version
 }
 
 # UPDATE :: REA installed state ------------------------------------------------
 report_rea_state() {
-  local cli_version skill_version
+  local cli_version skill_metadata_version
   cli_version=$(installed_version "$USER_LOCAL_PREFIX_BIN/rea" --version)
-  skill_version=$(sed -n 's/^  version: "\([^"]*\)"$/\1/p' \
+  skill_metadata_version=$(sed -n 's/^  version: "\([^"]*\)"$/\1/p' \
     "$LN_OPENCODE/skills/reverse-engineer-anything/SKILL.md" 2>/dev/null | head -n1)
-  print_notes "   💡 CLI ${cli_version}, skill metadata ${skill_version:-not installed} (pin ${OPENCODE_CONFIG_MCP_REA_VERSION})"
+  print_notes "   💡 REA CLI: ${cli_version} (pin ${OPENCODE_CONFIG_MCP_REA_VERSION})"
+  print_notes "      skill metadata version: ${skill_metadata_version:-not installed}"
+  print_notes "      configured skill source revision: ${OPENCODE_CONFIG_MCP_REA_SKILL_REV}"
   check_rea_jadx
 }
 

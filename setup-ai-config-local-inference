@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+set -euo pipefail
+
+# CONFIG/SETUP :: sourced by setup-ai
+# Shared helpers for the local inference providers (Magnitude + llama.cpp):
+# the Hugging Face cache they share and the staged OpenCode provider sidecars.
+# Tool-specific setup lives in setup-ai-config-magnitude and
+# setup-ai-config-llamacpp. Functions only - never executed on its own.
+
+# ********************************************************************************
+
+# HELPERS :: human-readable bytes ------------------------------------------------
+local_inference_human_bytes() {
+  local bytes="${1:-0}"
+  awk -v b="$bytes" 'BEGIN {
+    if (b >= 1073741824) printf "%.2f GiB", b / 1073741824;
+    else if (b >= 1048576) printf "%.1f MiB", b / 1048576;
+    else if (b >= 1024) printf "%.1f KiB", b / 1024;
+    else printf "%.0f B", b;
+  }'
+}
+
+# HELPERS :: shared Hugging Face model cache ------------------------------------
+# Magnitude and llama.cpp both use Hugging Face's hub layout. Keeping Magnitude's
+# modelsDirectory at the parent of the hub means Magnitude writes to the same
+# models--* tree that llama.cpp reads through LLAMA_CACHE, so a GGUF downloaded
+# by either tool is reused instead of stored twice.
+
+local_inference_hub_dir() {
+  local hub="${LLAMACPP_CACHE_DIR:-"${XDG_CACHE_HOME:-$HOME/.cache}/huggingface/hub"}"
+  printf '%s\n' "${hub%/}"
+}
+
+local_inference_ensure_hf_ref() {
+  local repo_dir="$1" commit
+  [[ -d "$repo_dir/snapshots" ]] || return 0
+  [[ -s "$repo_dir/refs/main" ]] && return 0
+  commit=$(find "$repo_dir/snapshots" -mindepth 1 -maxdepth 1 -type d \
+    -printf '%T@ %f\n' 2>/dev/null | sort -nr | head -n1 | cut -d' ' -f2-) || true
+  [[ -n "$commit" ]] || return 0
+  mkdir -p "$repo_dir/refs"
+  printf '%s\n' "$commit" >"$repo_dir/refs/main"
+}
+
+local_inference_adopt_hub_dirs() {
+  local source_hub="$1" target_hub="$2" src name dest
+  [[ -d "$source_hub" && "$source_hub" != "$target_hub" ]] || return 0
+  local -a sources=()
+  shopt -s nullglob
+  sources=("$source_hub"/models--*)
+  shopt -u nullglob
+  for src in ${sources[@]+"${sources[@]}"}; do
+    [[ -d "$src" ]] || continue
+    name="${src##*/}"
+    dest="$target_hub/$name"
+    if [[ -e "$dest" ]]; then
+      print_notes "   ℹ️  shared cache already contains $name; left the old copy in $source_hub"
+      continue
+    fi
+    if ! mv -- "$src" "$dest"; then
+      print_error "❌ could not move $name into the shared model cache at $target_hub"
+      return 1
+    fi
+    print_notes "   ♻️  adopted $name -> $dest"
+  done
+}
+
+local_inference_ensure_hf_refs() {
+  local hub="$1" repo_dir
+  [[ -d "$hub" ]] || return 0
+  local -a repos=()
+  shopt -s nullglob
+  repos=("$hub"/models--*)
+  shopt -u nullglob
+  for repo_dir in ${repos[@]+"${repos[@]}"}; do
+    [[ -d "$repo_dir" ]] || continue
+    local_inference_ensure_hf_ref "$repo_dir"
+  done
+}
+
+local_inference_update_magnitude_cache_config() {
+  local models_dir="$1"
+  local config_file="${MAGNITUDE_CONFIG_FILE:-"$HOME/.magnitude/config.json"}"
+  local config_json temp_file backup_file current_dir
+
+  # Do not create a Magnitude config when only llama.cpp is set up.
+  if [[ ! -f "$config_file" && ! -d "$HOME/.magnitude" ]]; then
+    return 0
+  fi
+  if [[ -L "$config_file" ]]; then
+    print_error "❌ MAGNITUDE :: refusing to replace symlinked config: $config_file"
+    return 1
+  fi
+  if [[ -f "$config_file" ]]; then
+    config_json=$(<"$config_file")
+    if ! jq -e 'type == "object"' <<<"$config_json" >/dev/null 2>&1; then
+      print_error "❌ MAGNITUDE :: config is not a JSON object; leaving it unchanged: $config_file"
+      return 1
+    fi
+    current_dir=$(jq -r 'if (.modelsDirectory | type) == "string" then .modelsDirectory else "" end' <<<"$config_json")
+    [[ "$current_dir" == "$models_dir" ]] && return 0
+    backup_file=$(mktemp "${config_file}.bak.XXXXXX") || return 1
+    if ! cp -p -- "$config_file" "$backup_file"; then
+      rm -f -- "$backup_file"
+      print_error "❌ MAGNITUDE :: could not back up $config_file."
+      return 1
+    fi
+    chmod 600 "$backup_file"
+    print_notes "   💾 backed up previous Magnitude config -> $backup_file"
+  else
+    config_json='{}'
+  fi
+
+  mkdir -p "$(dirname "$config_file")"
+  temp_file=$(mktemp "${config_file}.XXXXXX") || return 1
+  if ! jq --arg dir "$models_dir" '.modelsDirectory = $dir' <<<"$config_json" >"$temp_file"; then
+    rm -f -- "$temp_file"
+    print_error "❌ MAGNITUDE :: could not update modelsDirectory in $config_file."
+    return 1
+  fi
+  chmod 600 "$temp_file"
+  if ! mv -f -- "$temp_file" "$config_file"; then
+    rm -f -- "$temp_file"
+    print_error "❌ MAGNITUDE :: could not replace $config_file."
+    return 1
+  fi
+  LOCAL_INFERENCE_MAGNITUDE_CACHE_CHANGED=1
+  print_notes "   📁 Magnitude model store -> $models_dir"
+}
+
+local_inference_prepare_shared_cache() {
+  # shellcheck disable=SC2034 # read by setup-ai-config-llamacpp after cache prep
+  LOCAL_INFERENCE_MAGNITUDE_CACHE_CHANGED=0
+  local target_hub shared_root
+  target_hub=$(local_inference_hub_dir)
+  shared_root=$(dirname "$target_hub")
+  mkdir -p "$target_hub" || return 1
+  print_notes "   📦 shared model cache :: $target_hub (Magnitude + llama.cpp)"
+
+  local_inference_adopt_hub_dirs "$HOME/.magnitude/models/hub" "$target_hub" || return 1
+  local_inference_adopt_hub_dirs "${XDG_CACHE_HOME:-$HOME/.cache}/llama.cpp" "$target_hub" || return 1
+  local_inference_ensure_hf_refs "$target_hub" || return 1
+  local_inference_update_magnitude_cache_config "$shared_root" || return 1
+}
+
+# HELPERS :: staged OpenCode providers from local inference ---------------------
+# -sll and -smag regenerate a provider from live settings. Persist the JSON in a
+# small sidecar under the OpenCode config dir so a later standalone -soc can load
+# the same provider instead of reporting "no config found" and skipping it.
+# Also remember each provider's selected model so -soc can pick a valid default
+# when only one of the generated providers is selected.
+declare -A OPENCODE_CONFIG_GENERATED_MODELS=()
+
+local_inference_provider_stage_dir() {
+  printf '%s\n' "${OPENCODE_PROVIDER_STAGE_DIR:-"${LN_OPENCODE:-"$HOME/.config/opencode"}/generated-providers"}"
+}
+
+local_inference_provider_config_key() {
+  case "$1" in
+    llamacpp) printf '%s\n' "llama.cpp" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+local_inference_stage_provider() {
+  local provider="$1" provider_json="$2" model_default="${3:-}"
+  local stage_dir file temp_file config_key
+  stage_dir=$(local_inference_provider_stage_dir)
+  file="$stage_dir/$provider.json"
+  config_key=$(local_inference_provider_config_key "$provider")
+  if [[ -z "$provider_json" ]] ||
+    ! jq -e --arg key "$config_key" 'type == "object" and has($key)' \
+      <<<"$provider_json" >/dev/null 2>&1; then
+    print_error "❌ PROVIDERS :: refusing to stage invalid $provider provider JSON."
+    return 1
+  fi
+  mkdir -p "$stage_dir" || return 1
+  temp_file=$(mktemp "$stage_dir/.$provider.XXXXXX") || return 1
+  if ! jq -n --arg provider "$provider" --arg model "$model_default" \
+    --argjson config "$provider_json" '
+      {
+        version: 1,
+        provider: $provider,
+        model: (if $model == "" then null else $model end),
+        config: $config
+      }
+    ' >"$temp_file"; then
+    rm -f -- "$temp_file"
+    print_error "❌ PROVIDERS :: could not write staged $provider provider."
+    return 1
+  fi
+  chmod 600 "$temp_file"
+  if ! mv -f -- "$temp_file" "$file"; then
+    rm -f -- "$temp_file"
+    print_error "❌ PROVIDERS :: could not replace staged $provider provider."
+    return 1
+  fi
+  [[ -n "$model_default" ]] && OPENCODE_CONFIG_GENERATED_MODELS["$provider"]="$model_default"
+  print_notes "   💾 staged $provider provider -> $file"
+}
+
+local_inference_load_staged_providers() {
+  local provider var_name file config model config_key
+  local -a candidates=() generated_providers=("${OPENCODE_GENERATED_PROVIDER_NAMES[@]}")
+  local -a ordered=()
+  local current staged_default="${OPENCODE_CONFIG_MODEL_DEFAULT_STAGED:-0}"
+
+  for provider in "${generated_providers[@]}"; do
+    var_name="OPENCODE_CONFIG_PROVIDER_$(echo "$provider" | tr '[:lower:]' '[:upper:]')"
+    current="${!var_name:-}"
+    if [[ -n "$current" ]]; then
+      continue
+    fi
+    file="$(local_inference_provider_stage_dir)/$provider.json"
+    [[ -f "$file" ]] && candidates+=("$file")
+  done
+  [[ ${#candidates[@]} -gt 0 ]] || return 0
+
+  # Reload oldest first so the most recently regenerated provider provides the
+  # default model when no current-run default is already set.
+  mapfile -t ordered < <(
+    for file in "${candidates[@]}"; do
+      printf '%s|%s\n' "$(stat -c '%Y' "$file" 2>/dev/null || echo 0)" "$file"
+    done | sort -n | cut -d'|' -f2-
+  )
+
+  for file in "${ordered[@]}"; do
+    provider="${file##*/}"
+    provider="${provider%.json}"
+    config_key=$(local_inference_provider_config_key "$provider")
+    if ! jq -e --arg provider "$provider" --arg key "$config_key" '
+      type == "object" and .version == 1 and .provider == $provider and
+      (.config | type) == "object" and (.config | has($key))
+    ' "$file" >/dev/null 2>&1; then
+      print_notes "   ⚠️  ignored invalid staged provider sidecar: $file"
+      continue
+    fi
+    config=$(jq -c '.config' "$file") || {
+      print_notes "   ⚠️  ignored unreadable staged provider sidecar: $file"
+      continue
+    }
+    model=$(jq -r '.model // ""' "$file")
+    var_name="OPENCODE_CONFIG_PROVIDER_$(echo "$provider" | tr '[:lower:]' '[:upper:]')"
+    printf -v "$var_name" '%s' "$config"
+    # shellcheck disable=SC2034 # consumed by setup-ai-config provider selector
+    [[ -n "$model" ]] && OPENCODE_CONFIG_GENERATED_MODELS["$provider"]="$model"
+    if [[ -n "$model" ]] &&
+      { [[ -z "${OPENCODE_CONFIG_MODEL_DEFAULT:-}" ]] || [[ "$staged_default" == "1" ]]; }; then
+      OPENCODE_CONFIG_MODEL_DEFAULT="$model"
+      OPENCODE_CONFIG_MODEL_DEFAULT_STAGED=1
+      staged_default=1
+    fi
+    local_inference_preselect_provider "$provider"
+    print_notes "   📦 loaded staged provider '$provider' from $file"
+  done
+}
+
+# HELPERS :: preselect a generated local provider in -soc -----------------------
+local_inference_preselect_provider() {
+  local provider="$1"
+  case " ${OPENCODE_CONFIG_PROVIDER_DEFAULT:-} " in
+    *" $provider "*) ;;
+    *) OPENCODE_CONFIG_PROVIDER_DEFAULT="${OPENCODE_CONFIG_PROVIDER_DEFAULT:+${OPENCODE_CONFIG_PROVIDER_DEFAULT} }$provider" ;;
+  esac
+}

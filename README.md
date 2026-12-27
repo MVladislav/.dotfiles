@@ -9,7 +9,7 @@ Run from the repository root.
 
 ```sh
 bash ./setup       # link dotfiles and optionally install base tools
-bash ./setup-ai    # AI layer: OpenCode, llama.cpp, and related tools
+bash ./setup-ai    # AI layer: OpenCode, llama.cpp, Magnitude, and related tools
 bash ./setup-sec   # optional security tooling and wordlists
 ```
 
@@ -22,6 +22,6 @@ Each entry point keeps installation (`-i...`) separate from config setup
 - `bin/` - standalone helpers added to `PATH`
 - `zsh/`, `nvim/`, `tmux/`, `zed/`, `code/`, `git/` - tool configs
 - `configs-single/` - single-file configs for other tools
-- `ai/` - OpenCode setup and skills
+- `ai/` - structured AI setup layer: `ai/config/` setup inputs, `ai/systemd/` user units, `ai/skills/` skills and companions, `ai/docs/` workflow guides
 
 See `AGENTS.md` for conventions, script structure, and validation.

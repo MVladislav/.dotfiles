@@ -56,7 +56,7 @@ and allow-listed in `.gitignore`.
   conventionally sets frontmatter `name` to the same text for clarity, but V2
   treats `name` as a display label and does not require it to equal the ID.
 
-### 2. Write the file - `ai/SKILL-<id>.md`
+### 2. Write the file - `ai/skills/SKILL-<id>.md`
 
 Frontmatter contract (opencode v2, `~/.config/opencode/skills/<id>/SKILL.md`):
 
@@ -121,7 +121,7 @@ readability, not as a discovery requirement.
 One line in the symlink block, grouped with its topic neighbours:
 
 ```bash
-create_symlink "${PWD}/ai/SKILL-<id>.md" "$skills_dir/<id>/SKILL.md"
+create_symlink "${PWD}/ai/skills/SKILL-<id>.md" "$skills_dir/<id>/SKILL.md"
 ```
 
 Notes:
@@ -129,8 +129,9 @@ Notes:
 - `${PWD}` because `setup-ai` runs from the repo root.
 - The same function fetches upstream skills and, at the end, calls
   `reconcile_opencode_skills()` - see step 7.
-- Companion files get their own `create_symlink` lines pointing **into the same
-  skill directory** (see `vm-unifi-network`, `vm-opnsense-firewall`).
+- Companion files live under `ai/skills/companions/<topic>/` and get their own
+  `create_symlink` lines pointing **into the same skill directory** (see
+  `vm-unifi-network`, `vm-opnsense-firewall`).
 - `create_symlink` (setup-helper) already does `mkdir -p "$(dirname …)"`,
   `rm -f` and `ln -sf`, so the line is **idempotent** - re-running `-soc`
   refreshes the link rather than failing. Never hand-roll `ln -s` in this repo;
@@ -138,19 +139,19 @@ Notes:
 
 ### 4. Track it - `.gitignore` allow-list (the silent trap)
 
-`.gitignore` has `ai/**` and then allow-lists each tracked file. A new skill is
-ignored until you add its line:
+`.gitignore` unignores each `ai/` subdirectory, ignores its contents, and then
+allow-lists each tracked file. A new skill is ignored until you add its line:
 
 ```
-!ai/SKILL-<id>.md
+!ai/skills/SKILL-<id>.md
 ```
 
 Prove it rather than assume it. For a new, untracked path, use the quiet check
 to distinguish an ignored path from one allowed by a `!` exception:
 
 ```bash
-git check-ignore -q ai/SKILL-<id>.md   # exit 0 = ignored; exit 1 = not ignored
-git status --short -- ai/SKILL-<id>.md # confirms tracked, staged, or untracked state
+git check-ignore -q ai/skills/SKILL-<id>.md   # exit 0 = ignored; exit 1 = not ignored
+git status --short -- ai/skills/SKILL-<id>.md # confirms tracked, staged, or untracked state
 ```
 
 `git check-ignore -v` can print a matching negated rule (beginning with `!`)
@@ -212,21 +213,21 @@ deliberately does not restate the upstream workflow. Pair such an agent with an
 MCP snippet (step 7d) and an upstream skill source (step 7b), pin both to the
 same release, and update this list.
 
-To add one: a snippet in `ai/setup-ai-opencode.conf` plus its name in
+To add one: a snippet in `ai/config/setup-ai-opencode.conf` plus its name in
 `OPENCODE_CONFIG_AGENTS_NAMES`, and optionally in `OPENCODE_CONFIG_AGENTS_DEFAULT`
 for the fzf preselect. v2 shape only - `system` (not `prompt`), a
 `permissions` rule array (not a `permission` object), and no `enabled` key.
 
 **The conf is a sourced bash file, not a data file.** `setup-ai` does
-`source ./ai/setup-ai-opencode.conf` into its own scope (and bails if it is
+`source ./ai/config/setup-ai-opencode.conf` into its own scope (and bails if it is
 missing), which is why the agent snippets are quoted JSON blobs and the header
 says "do NOT turn this into a data file". Consequences for editing it:
 
 - Lint with `shellcheck -x setup-ai` (it follows the sourced conf), not with
-  plain `shellcheck ai/setup-ai-opencode.conf`. On this host shellcheck is a
-  **snap** build that cannot read the repo (permission denied on every file), so
-  verify bash syntax with `bash -n setup-ai` and leave the real shellcheck to CI
-  or to a machine where it is not snap-confined.
+  plain `shellcheck ai/config/setup-ai-opencode.conf`. If shellcheck is missing or
+  broken (e.g. the snap build without `libnuma`), install `shellcheck-py` into
+  `~/.venv` (`./setup -idev`, or `pip install shellcheck-py`) and link it into
+  `~/.local/bin`; fall back to `bash -n setup-ai` only when it is unavailable.
 - An agent name in `_NAMES` whose `OPENCODE_CONFIG_AGENTS_<UPPERNAME>` variable
   does not exist is silently skipped at run time
   (`No config found for '<name>'`). Variable name = agent name uppercased with
@@ -257,29 +258,29 @@ from a different repo) - dropping it from the list is enough to uninstall it.
 
 ### 7a. Shared docs a skill may need
 
-Not every reference belongs to one skill. `ai/GITHUB.md` is shared by every
-GitHub-related skill and agent, and `ai/LLAMACPP.md` documents the local model
+Not every reference belongs to one skill. `ai/docs/GITHUB.md` is shared by every
+GitHub-related skill and agent, and `ai/docs/LLAMACPP.md` documents the local model
 server. Both are symlinked **into each consumer's skill directory** rather than
 referenced by path, because a skill can only read files relative to its own base
 directory:
 
 ```bash
-create_symlink "${PWD}/ai/GITHUB.md" "$skills_dir/vm-github-pr-issues/GITHUB.md"
+create_symlink "${PWD}/ai/docs/GITHUB.md" "$skills_dir/vm-github-pr-issues/GITHUB.md"
 ```
 
 So when a skill needs a shared doc, the doc is symlinked next to its
 `SKILL.md` and the skill body says "see `GITHUB.md` in this skill folder" - not
-"see `ai/GITHUB.md`". Each consumer gets its own link, so adding a skill that
+"see `ai/docs/GITHUB.md`". Each consumer gets its own link, so adding a skill that
 needs the same doc is one more `create_symlink` line and nothing else.
 
 ### 7b. Sourcing a skill from an external repo
 
-`ai/SKILL-*.md` is only half the picture. `setup_opencode_skills()` also
+`ai/skills/SKILL-*.md` is only half the picture. `setup_opencode_skills()` also
 **fetches skills from external git repos** and copies them into
 `~/.config/opencode/skills/`, so a skill can be vendored from a public repo
 without living in this dotfiles tree. The source, candidate, bundle, and default
 selection variables in
-`ai/setup-ai-opencode.conf` drive it:
+`ai/config/setup-ai-opencode.conf` drive it:
 
 ```bash
 # "label|repo|rev|subdir" - one line per source.
@@ -358,13 +359,13 @@ Consequences worth knowing:
   no browse step in the picker (discovery aid: agentskills.in).
 - **Upstream skills are not tracked in git** - they are copies in your home
   config. Editing one is lost on the next fetch; fix it upstream and bump the
-  pin, or fork it into `ai/` as `vm-…` if you own the change.
+  pin, or fork it into `ai/skills/` as `vm-…` if you own the change.
 - If `fzf` is missing the fetch is skipped _and_ nothing is pruned, so a missing
   dependency never silently uninstalls your skills.
 
 ### 7c. The llama.cpp model catalog (why it is not skill territory)
 
-`ai/setup-ai-llamacpp.conf` looks like another config file but is a different
+`ai/config/setup-ai-llamacpp.conf` looks like another config file but is a different
 kind of thing: it is a **data-only** catalog (`LLAMACPP_MODELS`, KV/ctx
 settings) that `setup_llamacpp()` reads to plan a memory budget and generate
 `llamacpp.env`, `models.ini` and the opencode `llama.cpp` provider. Editing the
@@ -372,7 +373,7 @@ opencode provider by hand is pointless - the provider block is **regenerated**
 from the model you pick in the fzf selector (`setup-ai -sll`), and the conf says
 `GENERATED, DO NOT EDIT HERE` for that reason. The same "one source of truth"
 rule as step 8: change the generator input, not the generated output. A skill
-that documents model selection belongs in `ai/LLAMACPP.md`; a skill that
+that documents model selection belongs in `ai/docs/LLAMACPP.md`; a skill that
 _provisions_ a model is a script, not a skill.
 
 ### 7d. The other three pickers in the same conf
@@ -459,7 +460,7 @@ Two behaviours worth knowing before you touch any of these:
 - Never leave out the `.gitignore` allow-list line; verify the ignore status
   with `git check-ignore -q` and the VCS state with `git status` before declaring
   the skill done.
-- Never edit `ai/setup-ai-opencode.conf` with a data-file mindset: it is
+- Never edit `ai/config/setup-ai-opencode.conf` with a data-file mindset: it is
   `source`d by `setup-ai`, so it must stay valid bash with quoted JSON blobs,
   and it must be linted with `shellcheck -x setup-ai`.
 - Never hand-edit anything `setup-ai` generates: `opencode.jsonc`, the

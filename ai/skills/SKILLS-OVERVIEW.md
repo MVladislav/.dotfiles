@@ -29,7 +29,7 @@ Practical guide to the OpenCode skills and agents configured in this dotfiles/AI
 
 ## Agents (Permissioned Personas)
 
-Configured in `ai/setup-ai-opencode.conf` and selectable via `setup-ai -soc`. Agents are useful when you need a boundary/workflow that a skill cannot express.
+Configured in `ai/config/setup-ai-opencode.conf` and selectable via `setup-ai -soc`. Agents are useful when you need a boundary/workflow that a skill cannot express.
 
 | Agent               | Mode     | Best for                               | Key boundary                                                                                                                           |
 | ------------------- | -------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -44,7 +44,7 @@ Configured in `ai/setup-ai-opencode.conf` and selectable via `setup-ai -soc`. Ag
 
 ## Local / Repo-Owned Skills (`vm-*`)
 
-These live in `ai/SKILL-*.md` and are symlinked by `setup-ai -soc` / `setup-ai-config`.
+These live in `ai/skills/SKILL-*.md` and are symlinked by `setup-ai -soc` / `setup-ai-config`.
 
 | Skill                      | Use when                                                   | Typical prompt                                                                |
 | -------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -64,7 +64,7 @@ These live in `ai/SKILL-*.md` and are symlinked by `setup-ai -soc` / `setup-ai-c
 
 ## Upstream Skill Catalog (Selectable via `setup-ai -soc`)
 
-Sources are pinned in `ai/setup-ai-opencode.conf` (`OPENCODE_SKILL_SOURCES`). Default selection: `gh-review-requests gha-security-review mattpocock/engineering-stack rea/reverse-engineer-anything homeassistant/home-assistant-best-practices ponytail/ponytail-stack`.
+Sources are pinned in `ai/config/setup-ai-opencode.conf` (`OPENCODE_SKILL_SOURCES`). Default selection: `gh-review-requests gha-security-review mattpocock/engineering-stack rea/reverse-engineer-anything homeassistant/home-assistant-best-practices ponytail/ponytail-stack`.
 
 ### Sentry / GitHub Review Skills
 
@@ -173,8 +173,8 @@ A broad workflow stack. Use `ask-matt` as a router if unsure.
 
 ## Maintenance
 
-- Source of truth for selectable upstream skills/bundles/defaults: `ai/setup-ai-opencode.conf`.
-- Repo-owned skills: `ai/SKILL-*.md` plus companion files under `ai/*-companion/`.
+- Source of truth for selectable upstream skills/bundles/defaults: `ai/config/setup-ai-opencode.conf`.
+- Repo-owned skills: `ai/skills/SKILL-*.md` plus companion files under `ai/skills/companions/`.
 - After adding/renaming skills, update `setup-ai-config` symlink wiring and `.gitignore` allowlist.
 - Keep skills portable; put repo-specific details in clearly labeled sections.
 - Validate skill/conf changes with `bash -n` and, when available, pre-commit/shellcheck as appropriate.

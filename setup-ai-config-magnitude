@@ -1,0 +1,606 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+set -euo pipefail
+
+# CONFIG/SETUP :: sourced by setup-ai
+# Magnitude local service and its generated OpenCode provider.
+# Functions only - this file is never executed on its own.
+
+# ********************************************************************************
+
+# HELPERS :: Magnitude loopback service port -----------------------------------
+magnitude_local_port() {
+  network_json_port "$MAGNITUDE_CONFIG_FILE" '.network.port' "$MAGNITUDE_DEFAULT_PORT"
+}
+
+# HELPERS :: retire this setup's old canonical Magnitude unit -------------------
+# Magnitude 0.3.52 inspects ~/.config/systemd/user/magnitude.service for legacy
+# migration and rejects a symlink. Retire only the symlink this setup created.
+magnitude_retire_legacy_unit() {
+  local legacy_unit="$HOME/.config/systemd/user/magnitude.service"
+  local source_unit="$MAGNITUDE_SERVICE_CONFIG"
+  local legacy_target source_target
+
+  [[ -e "$legacy_unit" || -L "$legacy_unit" ]] || return 0
+  if [[ -L "$legacy_unit" ]]; then
+    legacy_target=$(readlink -f -- "$legacy_unit" 2>/dev/null || true)
+    source_target=$(readlink -f -- "$source_unit" 2>/dev/null || true)
+    if [[ -n "$source_target" && "$legacy_target" == "$source_target" ]]; then
+      systemctl --user disable --now magnitude.service || {
+        print_error "❌ MAGNITUDE :: could not disable the old magnitude.service unit."
+        return 1
+      }
+      rm -f -- "$legacy_unit"
+      systemctl --user daemon-reload
+      print_notes "   🔗 retired the old linked magnitude.service unit."
+      return 0
+    fi
+  fi
+
+  print_error "❌ MAGNITUDE :: found a user-owned $legacy_unit; leaving it untouched."
+  print_notes "   💡 Magnitude CLI needs that legacy path clear; inspect it before moving or disabling it."
+  return 1
+}
+
+# HELPERS :: choose Magnitude web access -----------------------------------------
+# Native CLI installs keep the app local by default. Remote mode is limited to
+# an explicitly selected private IPv4 interface and always requires an API key.
+setup_magnitude_remote_web() {
+  local choice rc=0 addresses selection bind config_file config_json api_key port
+  local unit_name="${UNIT_MAGNITUDE##*/}"
+  local temp_file backup_file
+
+  if [[ ! -t 0 || ! -t 1 ]] || ! command -v fzf >/dev/null 2>&1; then
+    print_notes "   💡 no interactive fzf prompt; keeping Magnitude's current network settings."
+    return 0
+  fi
+
+  choice=$(fzf_select \
+    $'keep|Keep Magnitude network settings unchanged (local-only by default)\nremote|Enable the browser app on one private IPv4 interface with API-key sign-in' \
+    'Remote mode enables API and app access, may restart the service, and uses plain HTTP; choose a trusted private interface' \
+    'Magnitude browser access > ') || rc=$?
+  if [[ $rc -eq 130 ]]; then
+    print_notes "   💡 Magnitude network settings left unchanged."
+    return 0
+  fi
+  [[ $rc -eq 0 ]] || return "$rc"
+  [[ "${choice%%|*}" == "remote" ]] || return 0
+
+  require_cmds jq || return 1
+  addresses=$(network_private_ipv4_rows)
+  if [[ -z "$addresses" ]]; then
+    print_notes "   ⚠️  no private IPv4 interface found; keeping Magnitude local-only."
+    return 0
+  fi
+
+  if [[ "$(wc -l <<<"$addresses")" -eq 1 ]]; then
+    selection="$addresses"
+  else
+    selection=$(fzf_select "$addresses" \
+      "This interface will serve Magnitude's browser app to its private network" \
+      'Select private bind address > ') || rc=$?
+    if [[ $rc -eq 130 ]]; then
+      print_notes "   💡 remote Magnitude access cancelled."
+      return 0
+    fi
+    [[ $rc -eq 0 ]] || return "$rc"
+  fi
+  if ! grep -Fxq -- "$selection" <<<"$addresses"; then
+    print_error "❌ MAGNITUDE :: selected bind address was not in the private-interface list."
+    return 1
+  fi
+  bind="${selection%%|*}"
+  [[ -n "$bind" ]] || return 0
+
+  config_file="$MAGNITUDE_CONFIG_FILE"
+  if [[ -L "$config_file" ]]; then
+    print_error "❌ MAGNITUDE :: refusing to replace symlinked config: $config_file"
+    return 1
+  fi
+  if [[ -f "$config_file" ]]; then
+    config_json=$(<"$config_file")
+    if ! jq -e 'type == "object"' <<<"$config_json" >/dev/null; then
+      print_error "❌ MAGNITUDE :: config is not a JSON object; leaving it unchanged: $config_file"
+      return 1
+    fi
+  else
+    config_json='{}'
+  fi
+  port=$(network_json_port "$config_file" '.network.port' "$MAGNITUDE_DEFAULT_PORT")
+
+  api_key=$(jq -r '
+    if ((.network | type) == "object") and ((.network.apiKey | type) == "string")
+    then .network.apiKey else "" end
+  ' <<<"$config_json")
+  if [[ -z "$api_key" ]]; then
+    if command -v openssl >/dev/null 2>&1; then
+      api_key=$(openssl rand -hex 32)
+    else
+      api_key=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+  fi
+
+  mkdir -p "$(dirname "$config_file")"
+  temp_file=$(mktemp "${config_file}.XXXXXX") || return 1
+  track_install_path "$temp_file"
+  if ! jq --arg bind "$bind" --arg api_key "$api_key" '
+    .network = (
+      (if (.network | type) == "object" then .network else {} end) +
+      {enabled: true, bind: $bind, apiKey: $api_key, requireApiKey: true, remoteApp: true}
+    )
+  ' <<<"$config_json" >"$temp_file"; then
+    rm -f -- "$temp_file"
+    untrack_install_path "$temp_file"
+    print_error "❌ MAGNITUDE :: could not update network settings."
+    return 1
+  fi
+  chmod 600 "$temp_file"
+
+  if [[ -f "$config_file" ]]; then
+    backup_file=$(mktemp "${config_file}.bak.XXXXXX") || return 1
+    track_install_path "$backup_file"
+    cp -p -- "$config_file" "$backup_file"
+    chmod 600 "$backup_file"
+    untrack_install_path "$backup_file"
+    print_notes "   💾 backed up previous Magnitude config -> $backup_file"
+  fi
+  mv -f -- "$temp_file" "$config_file"
+  untrack_install_path "$temp_file"
+  print_notes "   🔒 remote browser app enabled on $bind; API key stored in $config_file (mode 600)."
+  print_notes "   🌐 remote browser URL: http://$bind:$port/"
+  print_notes "   ⚠️  Magnitude uses HTTP here; use only a trusted private network or VPN, or put HTTPS in front."
+
+  if systemctl --user is-active --quiet "$unit_name"; then
+    systemctl --user restart "$unit_name"
+  fi
+}
+
+# HELPERS :: build the OpenCode provider block from Magnitude's served models -
+# Magnitude's connector writes a legacy singular provider block and selects its
+# own config file. Generate the same provider information here so setup_opencode
+# can merge it into the repo-managed OpenCode V2 config like llama.cpp.
+magnitude_generate_opencode_provider() {
+  local model_id="$1"
+  local port url models_json attempt=0 max_attempts=30
+  port=$(magnitude_local_port)
+  url="http://127.0.0.1:${port}/inference/v1"
+
+  while :; do
+    if models_json=$(curl -fsS --max-time 10 \
+      -H "Authorization: Bearer ${OPENCODE_PROVIDER_MAGNITUDE_API_KEY}" \
+      "$url/models" 2>/dev/null) &&
+      jq -e --arg id "$model_id" '
+        (.object == "list") and
+        (.data | type == "array") and
+        any(.data[];
+          .id == $id and
+          (.name | type) == "string" and
+          (.context_length | type) == "number" and
+          (.top_provider.max_completion_tokens | type) == "number")
+      ' <<<"$models_json" >/dev/null 2>&1; then
+      break
+    fi
+    ((attempt += 1))
+    if ((attempt >= max_attempts)); then
+      print_error "❌ MAGNITUDE :: local service did not expose '$model_id' at $url/models."
+      return 1
+    fi
+    if ((attempt == 1 || attempt % 6 == 0)); then
+      print_notes "   ⏳ waiting for Magnitude to expose '$model_id' to OpenCode..."
+    fi
+    sleep 2
+  done
+
+  # shellcheck disable=SC2034 # consumed by the generic OpenCode config merger
+  OPENCODE_CONFIG_PROVIDER_MAGNITUDE=$(jq -c --arg url "$url" \
+    --arg package "$OPENCODE_PROVIDER_PACKAGE" \
+    --argjson timeout "$OPENCODE_PROVIDER_TIMEOUT" \
+    --arg api_key "$OPENCODE_PROVIDER_MAGNITUDE_API_KEY" '
+    def efforts: ((.reasoning // {}) | .supported_efforts // []);
+    def model_entry:
+      {
+        name: .name,
+        capabilities: {
+          tools: (((.supported_parameters // []) | index("tools")) != null),
+          input: (if ((((.architecture // {}) | .input_modalities // []) | index("image")) != null)
+            then ["text", "image"] else ["text"] end),
+          output: ["text"],
+          reasoning: (if (efforts | length) > 0
+            then {supported: true, effort: efforts}
+            else {supported: false} end)
+        },
+        limit: {
+          context: .context_length,
+          output: .top_provider.max_completion_tokens
+        }
+      }
+      + (if (efforts | length) > 0 then
+          {variants: [efforts[] | {
+            id: (if . == "none" then "off" else . end),
+            settings: {reasoningEffort: .}
+          }]}
+        else {} end);
+    {
+      magnitude: {
+        package: $package,
+        name: "Magnitude",
+        settings: {
+          baseURL: $url,
+          timeout: $timeout,
+          apiKey: $api_key
+        },
+        models: (
+          .data
+          | map(select(
+              (.id | type) == "string" and .id != "" and
+              (.name | type) == "string" and
+              (.context_length | type) == "number" and
+              (.top_provider.max_completion_tokens | type) == "number"
+            ))
+          | map({key: .id, value: model_entry})
+          | from_entries
+        )
+      }
+    }
+  ' <<<"$models_json") || {
+    print_error "❌ MAGNITUDE :: could not build the OpenCode provider from $url/models."
+    return 1
+  }
+}
+
+magnitude_download_progress() {
+  local model_json="$1" model_state
+  model_state=$(jq -r '.model.acquisitionState._tag // ""' <<<"$model_json")
+  case "$model_state" in
+    Installing | Updating)
+      jq -r '
+        .model.acquisitionState.progress as $p |
+        if ($p | type) != "object" then "preparing download"
+        else
+          ($p.stage // "preparing") as $stage |
+          if ($stage == "downloading" and (($p.totalBytes // 0) > 0)) then
+            "\($stage): \(((($p.completedBytes // 0) * 100 / $p.totalBytes) | floor))% (\(((($p.completedBytes // 0) / 1048576) | floor)) / \(((($p.totalBytes // 0) / 1048576) | floor)) MiB)" +
+            (if (($p.bytesPerSecond // 0) > 0) then
+              " at \((($p.bytesPerSecond / 1048576 * 10) | round) / 10) MiB/s"
+            else "" end)
+          elif (($p.totalBytes // 0) > 0) then
+            "\($stage): \(((($p.completedBytes // 0) * 100 / $p.totalBytes) | floor))%"
+          else "\($stage)" end
+        end
+      ' <<<"$model_json"
+      ;;
+    Optimizing)
+      jq -r '
+        .model.acquisitionState.progress as $p |
+        if ($p | type) != "object" then "optimizing model"
+        else
+          ($p.stage // "optimizing") +
+          (if (($p.total // 0) > 0) then
+            " \($p.completed // 0)/\($p.total) (\((($p.completed // 0) * 100 / $p.total) | floor))%"
+          else "" end)
+        end
+      ' <<<"$model_json"
+      ;;
+    NotInstalled) echo "waiting for the download to start" ;;
+    *) echo "${model_state:-preparing}" ;;
+  esac
+}
+
+# SETUP :: installed Magnitude models --------------------------------------------
+# Show installed models in the recommendation picker and offer removing Magnitude
+# installed models to reclaim disk space before selecting a model.
+magnitude_recommendation_rows() {
+  local recommendations_json="$1" models_list_json="$2"
+  jq -r --argjson local_list "$models_list_json" '
+    (($local_list.models // []) | map({key: .modelId, value: .}) | from_entries) as $local |
+    .models[] |
+    select(.model.modelId and .model.presentation.displayName) |
+    ($local[.model.modelId] // {}) as $m |
+    ($m.acquisitionState._tag // "NotInstalled") as $state |
+    (if ($state == "Installed" or $state == "External") then
+      ($m.acquisitionState.installation.installedBytes // $m.storageBytes // .model.storageBytes // 0)
+      else (.model.storageBytes // .model.explore.quant.downloadBytes // 0) end) as $size |
+    (if ($state == "Installed" or $state == "External") then "installed"
+      elif ($state == "Installing" or $state == "Updating" or $state == "Optimizing") then $state
+      else "not downloaded" end) as $status |
+    [
+      .model.modelId,
+      "\(.model.presentation.displayName) [\(.model.presentation.variantLabel // "recommended")] - \((($size / 1073741824 * 10 | round) / 10)) GiB | \($status)"
+    ] | @tsv
+  ' <<<"$recommendations_json"
+}
+
+magnitude_manage_installed_models() {
+  local models_list_json="${1:-}" rows list selection rc=0 line model_id removed=0 failed=0
+  # shellcheck disable=SC2153 # MAGNITUDE_BIN comes from ai/config/setup-ai-local-inference.conf
+  local magnitude_bin="$MAGNITUDE_BIN"
+  if [[ -z "$models_list_json" ]]; then
+    models_list_json=$("$magnitude_bin" models list --json) || {
+      print_error "❌ MAGNITUDE :: failed to list installed models."
+      return 1
+    }
+  fi
+  rows=$(jq -r '
+    .models[] |
+    select((.acquisitionState._tag // "") == "Installed" and
+      (.modelId | type) == "string" and .modelId != "") |
+    [
+      .modelId,
+      (((.presentation.displayName // .modelId) +
+        (if .presentation.variantLabel then " [\(.presentation.variantLabel)]" else "" end)) as $label |
+        "\($label) - "
+        + ((.acquisitionState.installation.installedBytes // .storageBytes // 0) as $b |
+          if $b >= 1073741824 then (($b / 1073741824 * 100 | round) / 100 | tostring) + " GiB"
+          elif $b >= 1048576 then (($b / 1048576 * 10 | round) / 10 | tostring) + " MiB"
+          else ($b | tostring) + " B" end))
+    ] | @tsv
+  ' <<<"$models_list_json")
+  [[ -n "$rows" ]] || return 0
+
+  list=$'none\n'"$rows"
+  selection=$(fzf_pick "$list" "none" \
+    'TAB: mark models to remove, ENTER: confirm (none keeps all)' \
+    'Remove installed Magnitude models? ') || rc=$?
+  if [[ $rc -eq 130 ]]; then
+    print_notes "   💡 model cleanup cancelled."
+    return 0
+  fi
+  [[ $rc -eq 0 ]] || return "$rc"
+  while IFS= read -r line; do
+    [[ -n "$line" && "$line" != "none" ]] || continue
+    model_id="${line%%$'\t'*}"
+    [[ -n "$model_id" ]] || continue
+    if "$magnitude_bin" models rm "$model_id" >/dev/null; then
+      print_notes "   🗑️  removed Magnitude model: $model_id"
+      removed=$((removed + 1))
+    else
+      print_error "❌ MAGNITUDE :: could not remove '$model_id'."
+      failed=$((failed + 1))
+    fi
+  done <<<"$selection"
+  ((removed > 0)) && print_notes "   💾 freed disk space from $removed Magnitude model(s)"
+  ((failed == 0)) || return 1
+}
+
+# SETUP :: configure Magnitude and stage its OpenCode provider ------------------
+setup_magnitude_opencode() {
+  print_section "MAGNITUDE :: model and OpenCode setup"
+  local magnitude_bin="$MAGNITUDE_BIN"
+  local unit_name="${UNIT_MAGNITUDE##*/}"
+  local recommendations_json models_list_json model_rows selected model_id model_json model_state rc wait_count=0 settled_models total_models
+  local pull_output pull_outcome progress last_progress="" service_was_active=0
+  local display variant model_size model_path repo commit quant_path shared_hub provider_models
+
+  if [[ ! -t 0 ]]; then
+    print_notes "   ⚠️  Magnitude model selection needs an interactive terminal; setup skipped."
+    print_section_end "⚠️ MAGNITUDE :: setup skipped."
+    return 0
+  fi
+
+  if [[ ! -x "$magnitude_bin" ]]; then
+    print_notes "   ⚠️  Magnitude CLI not found - run './setup-ai -imag' first"
+    print_section_end "⚠️ MAGNITUDE :: setup skipped."
+    return 0
+  fi
+  if [[ ! -x "$USER_LOCAL_PREFIX_BIN/opencode" ]] && ! command -v opencode >/dev/null 2>&1; then
+    print_notes "   ⚠️  OpenCode not found - run './setup-ai -ioc' first"
+    print_section_end "⚠️ MAGNITUDE :: OpenCode provider setup skipped."
+    return 0
+  fi
+  require_cmds fzf jq systemctl curl || return 1
+  if ! systemctl --user show-environment >/dev/null 2>&1; then
+    print_error "❌ MAGNITUDE :: systemd --user is unavailable; cannot start its managed service."
+    return 1
+  fi
+
+  if [[ "$unit_name" == "magnitude.service" ]]; then
+    print_error "❌ MAGNITUDE :: use a non-canonical unit name; Magnitude reserves magnitude.service for legacy migration."
+    return 1
+  fi
+  systemctl --user is-active --quiet "$unit_name" 2>/dev/null && service_was_active=1
+  magnitude_retire_legacy_unit
+  copy_config "$MAGNITUDE_SERVICE_CONFIG" "$UNIT_MAGNITUDE"
+  systemctl --user daemon-reload
+  setup_magnitude_remote_web
+  local_inference_prepare_shared_cache || {
+    print_section_end "⚠️ MAGNITUDE :: shared model cache setup failed."
+    return 1
+  }
+  systemctl --user reset-failed "$unit_name" >/dev/null 2>&1 || true
+  if ! systemctl --user enable --now "$unit_name"; then
+    print_error "❌ MAGNITUDE :: could not enable and start $unit_name."
+    return 1
+  fi
+  if [[ "$service_was_active" == "1" ]]; then
+    if systemctl --user restart "$unit_name"; then
+      print_notes "   🚀 MAGNITUDE :: restarted $unit_name with the shared model cache"
+    else
+      print_error "❌ MAGNITUDE :: could not restart $unit_name; restart it before retrying."
+      return 1
+    fi
+  fi
+  setup_magnitude_web_ui "$magnitude_bin"
+  print_notes "   🚀 Magnitude service is running; waiting for hardware recommendations..."
+
+  while :; do
+    if ! models_list_json=$("$magnitude_bin" models list --json); then
+      print_error "❌ MAGNITUDE :: failed to read hardware assessment status."
+      return 1
+    fi
+    if ! jq -e '(.initializing | type == "boolean") and (.models | type == "array")' \
+      <<<"$models_list_json" >/dev/null; then
+      print_error "❌ MAGNITUDE :: received an unexpected assessment-status document."
+      return 1
+    fi
+    if jq -e '
+      .initializing == false and
+      (.preparation.discovery.complete // false) and
+      (.preparation.assessment.complete // false)
+    ' <<<"$models_list_json" >/dev/null; then
+      break
+    fi
+    ((wait_count += 1))
+    if ((wait_count == 1 || wait_count % 6 == 0)); then
+      settled_models=$(jq -r '.preparation.assessment.settledModels // 0' <<<"$models_list_json")
+      total_models=$(jq -r '.preparation.assessment.totalModels // 0' <<<"$models_list_json")
+      print_notes "   ⏳ Magnitude is assessing hardware (${settled_models}/${total_models} models); checking again in 10 seconds..."
+    fi
+    sleep 10
+  done
+
+  if ! magnitude_manage_installed_models "$models_list_json"; then
+    print_error "❌ MAGNITUDE :: model cleanup failed."
+    return 1
+  fi
+  if ! models_list_json=$("$magnitude_bin" models list --json); then
+    print_error "❌ MAGNITUDE :: failed to refresh installed model list."
+    return 1
+  fi
+
+  if ! recommendations_json=$("$magnitude_bin" models recommend --json); then
+    print_error "❌ MAGNITUDE :: failed to retrieve model recommendations."
+    return 1
+  fi
+  if ! jq -e '(.initializing | type == "boolean") and (.models | type == "array")' \
+    <<<"$recommendations_json" >/dev/null; then
+    print_error "❌ MAGNITUDE :: received an unexpected recommendations document."
+    return 1
+  fi
+
+  model_rows=$(magnitude_recommendation_rows "$recommendations_json" "$models_list_json")
+  if [[ -z "$model_rows" ]]; then
+    print_notes "   ⚠️  Magnitude has no hardware-recommended models yet."
+    print_section_end "⚠️ MAGNITUDE :: no model selected."
+    return 0
+  fi
+
+  print_notes "   💡 Magnitude recommends models it tested on this hardware; llama.cpp (-sll) uses its own curated catalog."
+  selected=$(printf '%s\n' "$model_rows" | fzf --height=~40% --cycle --border \
+    --delimiter=$'\t' --with-nth=2 \
+    --header='Magnitude tested these models on this computer (installed models are marked)' \
+    --prompt='Select a model to download > ') || {
+    rc=$?
+    if [[ $rc -eq 130 ]]; then
+      print_notes "   💡 model selection cancelled."
+      print_section_end "⚠️ MAGNITUDE :: setup cancelled."
+      return 0
+    fi
+    return "$rc"
+  }
+  model_id="${selected%%$'\t'*}"
+  [[ -n "$model_id" ]] || {
+    print_error "❌ MAGNITUDE :: no model was selected."
+    return 1
+  }
+
+  print_notes "   ⬇️ requesting download for '$model_id'..."
+  if ! pull_output=$("$magnitude_bin" models pull "$model_id" --json 2>&1); then
+    print_error "❌ MAGNITUDE :: model pull failed: $pull_output"
+    return 1
+  fi
+  pull_outcome=$(jq -r '.outcome // empty' <<<"$pull_output" 2>/dev/null || true)
+  case "$pull_outcome" in
+    AlreadyCurrent) print_notes "   ✅ model is already installed; no download needed" ;;
+    "") ;;
+    *) print_notes "   📥 Magnitude reported: $pull_outcome" ;;
+  esac
+  print_notes "   ⏳ waiting for '$model_id' to finish downloading and preparing (Ctrl+C leaves the service running)..."
+  while :; do
+    if ! model_json=$("$magnitude_bin" models show "$model_id" --json); then
+      print_error "❌ MAGNITUDE :: could not check download status for '$model_id'."
+      return 1
+    fi
+    model_state=$(jq -er '.model.acquisitionState._tag' <<<"$model_json") || {
+      print_error "❌ MAGNITUDE :: received an unexpected model-status document."
+      return 1
+    }
+    case "$model_state" in
+      Installed | External | OptimizationPending | UpdateAvailable) break ;;
+      InstallFailed | UpdateFailed | RemoveFailed | Unavailable)
+        print_error "❌ MAGNITUDE :: model preparation failed ($model_state): $(jq -c '.model.acquisitionState' <<<"$model_json")"
+        return 1
+        ;;
+      NotInstalled | Installing | Updating | Optimizing | Removing)
+        progress=$(magnitude_download_progress "$model_json")
+        if [[ "$progress" != "$last_progress" ]]; then
+          print_notes "   ⏳ $progress"
+          last_progress="$progress"
+        fi
+        sleep 5
+        ;;
+      *)
+        print_error "❌ MAGNITUDE :: unexpected model state '$model_state' while waiting for the download."
+        return 1
+        ;;
+    esac
+  done
+
+  display=$(jq -r '.model.presentation.displayName // .model.modelId' <<<"$model_json")
+  variant=$(jq -r '.model.presentation.variantLabel // ""' <<<"$model_json")
+  model_size=$(jq -r '.model.acquisitionState.installation.installedBytes // .model.storageBytes // 0' <<<"$model_json")
+  repo=$(jq -r '.model.explore.quant.repository // .model.origin.repository // ""' <<<"$model_json")
+  commit=$(jq -r '.model.origin.commit // .model.explore.quant.revision // ""' <<<"$model_json")
+  quant_path=$(jq -r '.model.explore.quant.path // ""' <<<"$model_json")
+  shared_hub=$(local_inference_hub_dir)
+  model_path="$shared_hub"
+  if [[ -n "$repo" && -n "$commit" ]]; then
+    local snapshot_dir="$shared_hub/models--${repo//\//--}/snapshots/$commit"
+    if [[ -z "$quant_path" && -d "$snapshot_dir" ]]; then
+      quant_path=$(find "$snapshot_dir" -maxdepth 1 \( -type f -o -type l \) \
+        -name '*.gguf' -printf '%f\n' 2>/dev/null | grep -v '^mmproj' | sort | head -n1 || true)
+    fi
+    if [[ -n "$quant_path" && -e "$snapshot_dir/$quant_path" ]]; then
+      model_path="$snapshot_dir/$quant_path"
+    fi
+  fi
+  print_notes "   📦 ${display}${variant:+ [$variant]} - $(local_inference_human_bytes "${model_size:-0}")"
+  print_notes "   📁 $model_path"
+
+  print_notes "   🔗 building OpenCode provider for '$model_id'..."
+  if ! magnitude_generate_opencode_provider "$model_id"; then
+    print_section_end "⚠️ MAGNITUDE :: OpenCode provider generation failed."
+    return 1
+  fi
+  local_inference_preselect_provider "magnitude"
+  # shellcheck disable=SC2034 # consumed by the generic OpenCode config merger
+  OPENCODE_CONFIG_MODEL_DEFAULT="magnitude/$model_id"
+  if ! local_inference_stage_provider "magnitude" "$OPENCODE_CONFIG_PROVIDER_MAGNITUDE" "$OPENCODE_CONFIG_MODEL_DEFAULT"; then
+    print_section_end "⚠️ MAGNITUDE :: OpenCode provider staging failed."
+    return 1
+  fi
+  provider_models=$(jq -r '.magnitude.models | length' <<<"$OPENCODE_CONFIG_PROVIDER_MAGNITUDE")
+  print_notes "   🔗 MAGNITUDE :: staged 'magnitude' provider with $provider_models model(s), default '$OPENCODE_CONFIG_MODEL_DEFAULT'"
+
+  if [[ "${RUN_SETUP_OPENCODE:-0}" -ne 1 ]]; then
+    print_notes "   💡 next: re-run '$0 -smag -soc' to merge the staged provider into OpenCode"
+    print_section_end "✅ MAGNITUDE :: model downloaded and OpenCode provider staged (not merged yet)."
+  else
+    print_notes "   🧩 -soc will merge 'magnitude' and set the default model"
+    print_section_end "✅ MAGNITUDE :: model downloaded and OpenCode provider staged for -soc."
+  fi
+}
+
+# SETUP :: optional local Magnitude browser app ---------------------------------
+# `serve` includes the app; this only chooses whether to open it immediately.
+setup_magnitude_web_ui() {
+  local magnitude_bin="$1" ui_choice rc=0 port
+  port=$(magnitude_local_port)
+  print_notes "   🌐 Magnitude's local app is available at http://127.0.0.1:$port/"
+  if [[ ! -t 0 || ! -t 1 ]] || ! command -v fzf >/dev/null 2>&1; then
+    print_notes "   💡 use 'magnitude app open' to open the local UI when a browser is available."
+    return 0
+  fi
+
+  ui_choice=$(fzf_select \
+    $'skip|Leave Magnitude running; open the local app later\nopen|Open Magnitude now (browser in CLI-only mode)' \
+    'The local app is already served; this choice does not expose it to the network' \
+    'Magnitude Web UI > ') || rc=$?
+  if [[ $rc -eq 130 ]]; then
+    print_notes "   💡 browser launch skipped."
+    return 0
+  fi
+  [[ $rc -eq 0 ]] || return "$rc"
+  [[ "${ui_choice%%|*}" != "open" ]] || {
+    "$magnitude_bin" app open || print_notes "   ⚠️  browser did not open; use the local URL above."
+  }
+}

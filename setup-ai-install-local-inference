@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+set -euo pipefail
+
+# CONFIG/INSTALL :: sourced by setup-ai
+# Local AI installers for Magnitude and llama.cpp.
+# Functions only - this file is never executed on its own.
+
+# ********************************************************************************
+
+# SERVICE :: install Magnitude CLI ---------------------------------------------
+# The CLI-only install is user-local, needs no sudo, and is suitable for serving
+# models to OpenCode. Magnitude itself profiles the available hardware.
+install_magnitude() {
+  print_info2 "\n🚀 MAGNITUDE :: install CLI..."
+  require_cmds curl sh || return 1
+
+  local installer
+  installer=$(mktemp "${TMPDIR:-/tmp}/magnitude-install.XXXXXX") || {
+    print_error "❌ MAGNITUDE :: could not create a temporary installer file."
+    return 1
+  }
+  track_install_path "$installer"
+  if ! curl -fsSL -o "$installer" https://magnitude.dev/install.sh; then
+    rm -f "$installer"
+    untrack_install_path "$installer"
+    print_error "❌ MAGNITUDE :: installer download failed."
+    return 1
+  fi
+  if ! sh "$installer" --version "$VERSION_MAGNITUDE"; then
+    rm -f "$installer"
+    untrack_install_path "$installer"
+    print_error "❌ MAGNITUDE :: installation failed."
+    return 1
+  fi
+  rm -f "$installer"
+  untrack_install_path "$installer"
+
+  local magnitude_bin="$HOME/.magnitude/bin/magnitude"
+  [[ -x "$magnitude_bin" ]] || {
+    print_error "❌ MAGNITUDE :: expected CLI not found at $magnitude_bin"
+    return 1
+  }
+  print_notes "   💡 installed version :: '$("$magnitude_bin" --version)'"
+  print_notes "   💡 run './setup-ai -smag -soc' to start the service, select a hardware recommendation, download it, and merge its OpenCode provider"
+  print_info2 "✅ MAGNITUDE :: CLI installed!"
+}
+
+# HELPERS :: detect llama.cpp build backend ------------------------------------
+# Explicit Vulkan wins; otherwise prefer CUDA, AMD ROCm, then Vulkan for a
+# detected AMD/NVIDIA/Intel Arc GPU. Prints backend and tool paths for the build.
+llamacpp_detect_build_backend() {
+  local gpu_devices cuda_bin rocminfo_bin
+  local rocm_root="${ROCM_PATH:-/opt/rocm}"
+  local backend="cpu"
+  local gfx_target=""
+  gpu_devices=$(lspci -nn 2>/dev/null | grep -iE 'VGA compatible controller|3D controller|Display controller' || true)
+  cuda_bin=$(command -v nvcc 2>/dev/null || true)
+  [[ -n "$cuda_bin" || ! -x /usr/local/cuda/bin/nvcc ]] || cuda_bin=/usr/local/cuda/bin/nvcc
+  rocminfo_bin=$(command -v rocminfo 2>/dev/null || true)
+  [[ -n "$rocminfo_bin" || ! -x "$rocm_root/bin/rocminfo" ]] || rocminfo_bin="$rocm_root/bin/rocminfo"
+  if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+    gpu_devices+=$'\nNVIDIA GPU (nvidia-smi)'
+  fi
+  if [[ -n "$rocminfo_bin" ]]; then
+    gfx_target=$(grep -m1 -oE 'gfx[0-9a-f]+' < <("$rocminfo_bin" 2>/dev/null) || true)
+    [[ -z "$gfx_target" ]] || gpu_devices+=$'\nAMD GPU (ROCm)'
+  fi
+  if [[ $RUN_INSTALL_LLAMACPP_VULKAN -eq 1 ]]; then
+    backend="vulkan"
+  elif [[ -n "$cuda_bin" ]]; then
+    backend="cuda"
+  elif [[ -n "$gfx_target" ]]; then
+    backend="hip"
+  fi
+  if [[ "$backend" == "cpu" ]] &&
+    grep -qiE 'AMD/ATI|Radeon|NVIDIA|Intel.*Arc|Arc.*Intel' <<< "$gpu_devices"; then
+    backend="vulkan"
+  fi
+  printf '%s|%s|%s|%s' "$backend" "$gfx_target" "$cuda_bin" "$rocminfo_bin"
+}
+
+# SERVICE :: install llama.cpp -------------------------------------------------
+install_llamacpp() {
+  print_info2 "\n🚀 LLAMACPP :: install llama.cpp..."
+  print_notes "   💡 current installed version :: '$(llamacpp_binary_version)'"
+  rm -rf "$DEPS_INSTALL_PATH/llama.cpp" 1>/dev/null
+
+  # packages_tools stay installed (runtime needs them); packages_build is removed
+  # afterwards. pkg-config is REQUIRED: with GGML_BLAS=ON, CMake's FindBLAS needs
+  # it to locate OpenBLAS on Debian/Ubuntu (kitware#20268).
+  local backend_spec backend gfx_target cuda_bin rocminfo_bin
+  backend_spec=$(llamacpp_detect_build_backend)
+  IFS='|' read -r backend gfx_target cuda_bin rocminfo_bin <<<"$backend_spec"
+
+  local packages_tools=(libopenblas-dev)
+  # libssl-dev enables HTTPS in llama.cpp's Hugging Face downloader (both
+  # 'llama download' and on-demand server loads). CMake only warns when OpenSSL
+  # is missing and then builds a binary that fails every HTTPS download.
+  # shellcheck disable=SC2034
+  local packages_build=(git cmake build-essential pkg-config libssl-dev)
+  if [[ "$backend" == "vulkan" ]]; then
+    # Vulkan backend (AMD via RADV, Intel, NVIDIA); drivers stay installed
+    packages_tools+=(mesa-vulkan-drivers vulkan-tools libvulkan-dev glslang-tools)
+  fi
+  install_dependencies_needs packages_tools[@] packages_build[@]
+
+  # -- backend selection ------------------------------------------------------
+  # Explicit Vulkan > CUDA > AMD HIP > Vulkan fallback > CPU+BLAS.
+  # GGML_NATIVE (default ON) compiles the CPU path for this host.
+  local gpu_flags=()
+  local cmake_env=()
+  if [[ "$backend" == "vulkan" ]]; then
+    gpu_flags=(-DGGML_VULKAN=ON)
+    if [[ $RUN_INSTALL_LLAMACPP_VULKAN -eq 1 ]]; then
+      print_notes "   🎮 Vulkan backend explicitly requested (GGML_VULKAN=ON)"
+    else
+      print_notes "   🎮 GPU detected without CUDA/ROCm support - using the Vulkan backend"
+    fi
+  elif [[ "$backend" == "cuda" ]]; then
+    local cuda_archs
+    cuda_archs=$(llamacpp_detect_cuda_archs)
+    gpu_flags=(-DGGML_CUDA=ON)
+    [[ -n "$cuda_archs" ]] && gpu_flags+=(-DCMAKE_CUDA_ARCHITECTURES="$cuda_archs")
+    local cuda_root="${cuda_bin%/bin/nvcc}"
+    cmake_env=(env PATH="$(dirname "$cuda_bin"):$PATH"
+      LD_LIBRARY_PATH="$cuda_root/lib64:${LD_LIBRARY_PATH:-}")
+    print_notes "   🎮 NVIDIA CUDA toolkit detected - building with GGML_CUDA=ON${cuda_archs:+ (arches: $cuda_archs)}"
+  elif [[ "$backend" == "hip" ]]; then
+    gpu_flags=(-DGGML_HIPBLAS=ON -DAMDGPU_TARGETS="$gfx_target")
+    cmake_env=(env PATH="$(dirname "$rocminfo_bin"):$PATH")
+    print_notes "   🎮 AMD GPU + ROCm ($gfx_target) detected - building with HIPBLAS"
+  else
+    print_notes "   💡 no supported GPU backend detected - building CPU-only with OpenBLAS"
+  fi
+
+  # -- fetch ------------------------------------------------------------------
+  print_notes "   📦 cloning llama.cpp $VERSION_LLAMACPP..."
+  track_install_path "$DEPS_INSTALL_PATH/llama.cpp"
+  run_quiet_hint "⏳ cloning $VERSION_LLAMACPP_REPO (a few MB, can take a minute)..." \
+    git clone -q "$VERSION_LLAMACPP_REPO" "$DEPS_INSTALL_PATH/llama.cpp"
+  pushd "$DEPS_INSTALL_PATH/llama.cpp" 1>/dev/null
+  [[ $INSTALL_SOURCE_FROM == 'release' ]] && git checkout -q "$VERSION_LLAMACPP"
+
+  # -- build ------------------------------------------------------------------
+  # Only the binaries this dotfiles setup actually uses; skipping the test
+  # suite, examples and the remaining tools cuts build time by more than half.
+  # The unified 'llama' app provides 'llama download' for fetching a GGUF into
+  # the shared cache without loading it into RAM.
+  # Configure and build are captured: cmake progress is not our output, but a
+  # failure prints the tail so the actual error is never hidden.
+  print_notes "   🔧 building llama-server, llama-cli, llama-quantize, llama-bench, llama (${gpu_flags[*]:-CPU})..."
+  if ! run_quiet_hint "⏳ configuring the build (cmake)..." "${cmake_env[@]}" cmake -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_TOOLS=ON \
+    -DLLAMA_BUILD_SERVER=ON \
+    -DLLAMA_BUILD_APP=ON \
+    -DLLAMA_OPENSSL=ON \
+    -DGGML_BLAS=ON \
+    -DGGML_BLAS_VENDOR=OpenBLAS \
+    "${gpu_flags[@]}"; then
+    print_error "   ❌ cmake configure failed"
+    popd 1>/dev/null
+    rm -rf "$DEPS_INSTALL_PATH/llama.cpp" 1>/dev/null
+    install_dependencies_needs_rm
+    return 1
+  fi
+
+  # A build log is worth keeping on failure, so only tail it live.
+  local build_log="$DEPS_INSTALL_PATH/llamacpp-build.log"
+  print_notes "   ⏳ this takes a few minutes on $(nproc) cores (log: $build_log)"
+  if ! "${cmake_env[@]}" cmake --build build --config Release \
+    -j "$(nproc)" \
+    --target llama-server llama-cli llama-quantize llama-bench llama-app >"$build_log" 2>&1; then
+    print_error "   ❌ build failed - last 25 lines:"
+    tail -n 25 "$build_log" | while IFS= read -r line; do print_notes "      $line"; done
+    print_notes "   ↳ full log: $build_log"
+    popd 1>/dev/null
+    rm -rf "$DEPS_INSTALL_PATH/llama.cpp" 1>/dev/null
+    install_dependencies_needs_rm
+    return 1
+  fi
+  rm -f "$build_log"
+
+  mkdir -p "$USER_LOCAL_PREFIX_BIN"
+  local installed=() bin tmp
+  for bin in llama-server llama-cli llama-quantize llama-bench llama; do
+    [[ -f "build/bin/$bin" ]] || continue
+    # Copy to a temp file and rename into place: cp -f writes in place and fails
+    # with "Text file busy" while a running llama-server maps the old binary.
+    tmp="$USER_LOCAL_PREFIX_BIN/.${bin}.tmp.$$"
+    if ! cp -f "build/bin/$bin" "$tmp"; then
+      rm -f "$tmp"
+      print_error "   ❌ failed to copy $bin"
+      popd 1>/dev/null
+      rm -rf "$DEPS_INSTALL_PATH/llama.cpp" 1>/dev/null
+      install_dependencies_needs_rm
+      return 1
+    fi
+    chmod +x "$tmp"
+    mv -f "$tmp" "$USER_LOCAL_PREFIX_BIN/$bin"
+    installed+=("$bin")
+  done
+  popd 1>/dev/null
+
+  if [[ ${#installed[@]} -eq 0 ]]; then
+    print_error "   ❌ build produced no binaries"
+    rm -rf "$DEPS_INSTALL_PATH/llama.cpp" 1>/dev/null
+    install_dependencies_needs_rm
+    return 1
+  fi
+
+  # Smoke test: a build can succeed and still produce binaries that cannot
+  # start (missing shared library, wrong RPATH). Catch that here rather than at
+  # first use. NOTE: --version prints on stderr and exits 0, so judge by exit
+  # code and by the loader's message, never by "stderr was non-empty".
+  local smoke_out smoke_rc=0
+  smoke_out=$("$USER_LOCAL_PREFIX_BIN/llama-server" --version 2>&1) || smoke_rc=$?
+  if ((smoke_rc != 0)) || [[ "$smoke_out" == *"error while loading shared"* ]]; then
+    print_error "   ❌ llama-server is installed but cannot run (exit $smoke_rc):"
+    print_notes "      $(echo "$smoke_out" | head -n1)"
+    print_error "   ❌ build tree kept for inspection: $DEPS_INSTALL_PATH/llama.cpp"
+    clear_install_paths
+    install_dependencies_needs_rm
+    return 1
+  fi
+  print_notes "   ✅ smoke test: llama-server starts"
+
+  # Only now is the build tree disposable.
+  rm -rf "$DEPS_INSTALL_PATH/llama.cpp" 1>/dev/null
+  clear_install_paths
+  print_notes "   💡 new installed version :: '$(llamacpp_binary_version)'"
+
+  install_dependencies_needs_rm
+
+  print_info2 "✅ LLAMACPP :: llama.cpp installed ($(echo "${installed[*]}" | tr ' ' ','))!"
+  print_notes "   ➡️ next: $0 -sll   (pick + download a model and configure the API server)"
+}
+
+# HELPERS :: detect CUDA architectures ------------------------------------------
+# Empty result = let CMake pick the default (native/CUDA default arch).
+llamacpp_detect_cuda_archs() {
+  command -v nvidia-smi >/dev/null 2>&1 || return 0
+  local sm
+  sm=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1) || return 0
+  [[ "$sm" =~ ^([0-9]+)\.([0-9]+)$ ]] || return 0
+  # CMake wants "major;minor", nvidia-smi reports "major.minor" (8.6 -> 86).
+  printf '%s;%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+}
+
+# HELPERS :: llama-server version, never blank ----------------------------------
+llamacpp_binary_version() {
+  local bin="$USER_LOCAL_PREFIX_BIN/llama-server"
+  if [[ ! -x "$bin" ]]; then
+    echo "not installed"
+    return 0
+  fi
+  local out
+  out=$("$bin" --version 2>&1 | head -n1)
+  out="${out%"${out##*[![:space:]]}"}"
+  if [[ "$out" == *"error while loading shared"* || "$out" == *"cannot open shared object"* ]]; then
+    echo "unrunnable: $out"
+  elif [[ -z "$out" ]]; then
+    echo "installed, but '--version' printed nothing"
+  else
+    echo "$out"
+  fi
+}

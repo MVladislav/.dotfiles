@@ -332,7 +332,7 @@ RUN_INSTALL_OPENCODE=0
 
 main() {
   sudo_drop
-  run_if $RUN_INSTALL_OPENCODE && install_opencode
+  run_if "$RUN_INSTALL_OPENCODE" install_opencode
   # ...
   print_info2 "\n✅ All finished!"
 }
@@ -354,7 +354,10 @@ LN_OPENCODE="${LN_OPENCODE:-"$HOME/.config/opencode"}"
 **Interactive selection** - use `fzf_pick` with preselect defaults and
 a clear header/prompt (from `setup-helper` or inline equivalent).
 
-**`run_if`** - toggle-gate pattern: `run_if $FLAG && function_name`
+**`run_if`** - dispatch a command when its toggle is enabled:
+`run_if "$FLAG" function_name`. A disabled flag is a successful no-op; an
+enabled command's failure propagates through `set -e`. Call it as a simple
+command, not in an `&&` list.
 
 **Symlinks** - always use `create_symlink()`:
 

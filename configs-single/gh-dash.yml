@@ -15,7 +15,7 @@
 #   ctrl+s x   remove the focused section
 #   ?          show all keybindings
 #
-# Requires: gh auth (see ai/GITHUB.md), delta for the diff pager, lazygit for
+# Requires: gh auth (see ai/docs/GITHUB.md), delta for the diff pager, lazygit for
 # `g`, and herdr + jq + opencode for the `C` code-review binding. `C` is taken,
 # so use Space to checkout a PR.
 
