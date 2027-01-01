@@ -11,10 +11,11 @@ set -euo pipefail
 # DEPS :: additional -----------------------------------------------------------
 install_dependencies_additional() {
   print_info2 "\n🚀 DEPS :: installing additional base services"
+  print_notes "   📋 plan :: select and install base packages (sudo may be requested)"
 
   if ! command -v fzf &>/dev/null; then
     print_notes "   📦 installing fzf (needed for package selection)..."
-    apt_install "   ⏳ installing fzf..." fzf || return 1
+    apt_install "⏳ installing fzf..." fzf || return 1
   fi
 
   local tools=(
@@ -34,7 +35,8 @@ install_dependencies_additional() {
   local selections rc
   selections=$(fzf_multi_select "Select packages > " "📦 select packages (Tab to toggle, Enter to confirm):" select-all "${tools[@]}") || {
     rc=$?
-    [[ $rc -eq 130 ]] && { print_notes "   💡 selection cancelled, skipping"; return 0; }
+    [[ $rc -eq 130 ]] && { sudo_drop; print_notes "   💡 selection cancelled, skipping"; return 0; }
+    sudo_drop
     return "$rc"
   }
 
@@ -42,44 +44,26 @@ install_dependencies_additional() {
   if [[ -n "$selections" ]]; then
     mapfile -t pkgs <<< "$selections"
     print_notes "   📦 installing: ${pkgs[*]}"
-    apt_install "   ⏳ installing packages, this can take a minute..." "${pkgs[@]}" || return 1
+    apt_install "⏳ installing packages, this can take a minute..." "${pkgs[@]}" || return 1
   else
     print_notes "   💡 no packages selected, skipping"
   fi
 
   if [[ " ${pkgs[*]} " == *" rsync "* ]]; then
     print_notes "   ⚙️ disabling rsync systemd service..."
-    $RUN_WITH_SUDO systemctl disable rsync.service &>/dev/null
-    $RUN_WITH_SUDO systemctl mask rsync.service &>/dev/null
+    run_quiet sudo_run systemctl disable rsync.service || true
+    run_quiet sudo_run systemctl mask rsync.service || true
   fi
 
   sudo_drop
   print_info2 "✅ DEPS :: base services installed!"
 }
 
-# HELPERS :: prepare the shared Python tool venv -------------------------------
-# Reuse ~/.venv when it already has pip; otherwise create it or seed pip.
-ensure_dev_venv() {
-  local venv_python="$HOME/.venv/bin/python"
-
-  if [[ ! -x "$venv_python" ]]; then
-    require_cmds python3 || return 1
-    run_quiet_hint "   ⏳ creating $HOME/.venv..." \
-      python3 -m venv --upgrade-deps "$HOME/.venv" || return 1
-  elif ! "$venv_python" -m pip --version >/dev/null 2>&1; then
-    run_quiet_hint "   ⏳ adding pip to $HOME/.venv..." \
-      "$venv_python" -m ensurepip --upgrade || return 1
-  fi
-
-  [[ -x "$venv_python" ]] && "$venv_python" -m pip --version >/dev/null 2>&1 || {
-    print_error "   ❌ Python venv at $HOME/.venv is not usable."
-    return 1
-  }
-}
 
 # DEPS :: dev ------------------------------------------------------------------
 install_dependencies_dev() {
   print_info2 "\n🚀 DEPS :: installing dev dependencies"
+  print_notes "   📋 plan :: install selected dev toolchains, then configure them (sudo may be requested)"
 
   require_cmds fzf || return 1
 
@@ -122,7 +106,10 @@ install_dependencies_dev() {
 
   print_notes ""
   print_notes "   ⚙️  phase 1 :: install packages"
+  local phase1_i=0 phase1_total=${#selections_arr[@]}
   for sel in "${selections_arr[@]}"; do
+    phase1_i=$((phase1_i + 1))
+    progress_bar "$phase1_i" "$phase1_total" "dev packages"
     case "$sel" in
       node)       print_notes "   📦 node       :: snap (classic)";        snap_install node --classic ;;
       rustup)     print_notes "   📦 rustup     :: snap (classic)";        snap_install rustup --classic ;;
@@ -150,13 +137,17 @@ install_dependencies_dev() {
   fi
 
   if ((${#apt_pkgs[@]} > 0)); then
-    apt_install "   ⏳ installing ${apt_pkgs[*]} (sudo may ask for your password)..." "${apt_pkgs[@]}" || return 1
+    apt_install "⏳ installing ${apt_pkgs[*]} (sudo may ask for your password)..." "${apt_pkgs[@]}" || return 1
   fi
 
   sudo_drop
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
   print_notes ""
   print_notes "   ⚙️  phase 2 :: configure tools"
+  local phase2_i=0 phase2_total=${#selections_arr[@]}
   for sel in "${selections_arr[@]}"; do
+    phase2_i=$((phase2_i + 1))
+    progress_bar "$phase2_i" "$phase2_total" "configure tools"
     case "$sel" in
       rustup)
         print_notes "   ⚙️ rustup     :: install or update the 'stable' toolchain"
@@ -179,9 +170,12 @@ install_dependencies_dev() {
         ln -sf "$HOME/.venv/bin/shellcheck" "$USER_LOCAL_PREFIX_BIN/shellcheck"
         ;;
       uv-prek)
-        print_notes "   ⚙️ uv-prek    :: reuse or create $HOME/.venv and install uv + prek"
+        print_notes "   ⚙️ uv-prek    :: install uv + prek into $HOME/.venv and link them into $USER_LOCAL_PREFIX_BIN"
         ensure_dev_venv || return 1
         run_quiet "$HOME/.venv/bin/python" -m pip install uv prek
+        mkdir -p "$USER_LOCAL_PREFIX_BIN"
+        ln -sf "$HOME/.venv/bin/uv" "$USER_LOCAL_PREFIX_BIN/uv"
+        ln -sf "$HOME/.venv/bin/prek" "$USER_LOCAL_PREFIX_BIN/prek"
         ;;
     esac
   done
@@ -192,6 +186,7 @@ install_dependencies_dev() {
   local go_bin lazygit_version shellcheck_version
   go_bin="$(go env GOPATH 2>/dev/null || true)/bin/lazygit"
 
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
   print_notes ""
   print_notes "   🧾 versions"
   for sel in "${selections_arr[@]}"; do
@@ -225,6 +220,7 @@ install_dependencies_dev() {
 # SERVICE :: install ghostty ---------------------------------------------------
 install_ghostty() {
   print_info2 "\n🚀 GHOSTTY :: install ghostty..."
+  print_notes "   📋 plan :: build pinned ghostty with zig into ~/.local (sudo may be requested for build dependencies)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/ghostty" --version)'"
 
   export PATH="$USER_LOCAL_PREFIX_BIN:$PATH"
@@ -243,10 +239,9 @@ install_ghostty() {
   install_dependencies_needs packages_tools[@] packages_build[@]
   install_python_package blueprint-compiler blueprint-compiler 0.20.0 || return 1
 
-  print_notes "   📦 downloading zig binary..."
-  curl -L -so "$zig_archive" "$VERSION_ZIG_URL"
+  run_quiet_hint "⏳ downloading zig binary..." curl -fsSL -o "$zig_archive" "$VERSION_ZIG_URL"
   mkdir -p "$zig_dir"
-  tar xf "$zig_archive" -C "$zig_dir" --strip-components=1
+  run_quiet tar xf "$zig_archive" -C "$zig_dir" --strip-components=1
   zig_command="$zig_dir/zig"
   zig_version="$("$zig_command" version 2>/dev/null | awk '{print $1}')"
   print_notes "   💡 building with zig $zig_version"
@@ -256,9 +251,9 @@ install_ghostty() {
   clone_repo "$VERSION_GHOSTTY_REPO" "$DEPS_INSTALL_PATH/ghostty" "$VERSION_GHOSTTY"
   pushd "$DEPS_INSTALL_PATH/ghostty" 1>/dev/null
 
-  print_notes "   🔧 building and installing ghostty..."
   # sed -i -e "s|$GHOSTTY_ITERM_RO|$GHOSTTY_ITERM_RN|g" -e "s|$GHOSTTY_ITERM_ROH|$GHOSTTY_ITERM_RNH|g" ./build.zig.zon
-  "$zig_command" build -p "$USER_LOCAL_PREFIX" -Doptimize=ReleaseFast 1>/dev/null
+  run_quiet_hint "⏳ building and installing ghostty (this can take a while)..." \
+    "$zig_command" build -p "$USER_LOCAL_PREFIX" -Doptimize=ReleaseFast
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/ghostty" "$zig_dir"
   rm -f "$zig_archive"
@@ -294,11 +289,23 @@ install_ghostty() {
 # SERVICE :: install nvim ------------------------------------------------------
 install_nvim() {
   print_info2 "\n🚀 NVIM :: install nvim..."
+  print_notes "   📋 plan :: build pinned nvim from source into ~/.local (sudo may be requested for build dependencies)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/nvim" -v)'"
 
   local packages_tools=(python3-venv)
   local packages_build=(git curl ninja-build gettext cmake build-essential)
   install_dependencies_needs packages_tools[@] packages_build[@]
+
+  print_notes "   📦 installing tree-sitter-cli (cargo, user-local)..."
+  require_cmds cargo || {
+    install_dependencies_needs_rm
+    return 1
+  }
+  run_quiet_hint "⏳ installing tree-sitter-cli via cargo..." \
+    cargo install tree-sitter-cli --locked --version "${VERSION_TREE_SITTER#v}" --root "$USER_LOCAL_PREFIX" || {
+    install_dependencies_needs_rm
+    return 1
+  }
 
   print_notes "   📦 cloning nvim..."
   track_install_path "$DEPS_INSTALL_PATH/nvim"
@@ -307,8 +314,8 @@ install_nvim() {
 
   print_notes "   🔧 building and installing nvim..."
   # CMAKE_BUILD_TYPE: Release | RelWithDebInfo
-  make CMAKE_BUILD_TYPE=Release CMAKE_INSTALL_PREFIX="$USER_LOCAL_PREFIX/" 1>/dev/null
-  make install 1>/dev/null
+  run_quiet_hint "⏳ compiling nvim (this can take a while)..." make CMAKE_BUILD_TYPE=Release CMAKE_INSTALL_PREFIX="$USER_LOCAL_PREFIX/"
+  run_quiet_hint "⏳ installing nvim..." make install
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/nvim" 1>/dev/null
   clear_install_paths
@@ -322,10 +329,11 @@ install_nvim() {
 # SERVICE :: install zsh -------------------------------------------------------
 install_zsh() {
   print_info2 "\n🚀 ZSH :: install zsh..."
+  print_notes "   📋 plan :: install pinned zsh build or apt package, then set as default shell (sudo may be requested)"
   print_notes "   💡 current installed version :: '$(installed_version zsh --version)'"
 
   if [[ $INSTALL_SOURCE_FROM == 'source' ]]; then
-    local packages_tools=()
+    local packages_tools=(git)
     local packages_build=(gcc make autoconf yodl texinfo libncurses-dev)
     install_dependencies_needs packages_tools[@] packages_build[@]
 
@@ -335,38 +343,60 @@ install_zsh() {
     pushd "$DEPS_INSTALL_PATH/zsh" 1>/dev/null
 
     print_notes "   🔧 building and installing zsh..."
-    ./Util/preconfig 1>/dev/null
-    ./configure --prefix="$USER_LOCAL_PREFIX/" 1>/dev/null
-    make 1>/dev/null
-    make install 1>/dev/null
+    run_quiet ./Util/preconfig
+    run_quiet ./configure --prefix="$USER_LOCAL_PREFIX/"
+    run_quiet_hint "⏳ compiling zsh..." make
+    run_quiet make install
     popd 1>/dev/null
     rm -rf "$DEPS_INSTALL_PATH/zsh" 1>/dev/null
     clear_install_paths
   else
     print_notes "   📦 installing zsh..."
-    apt_install "   ⏳ installing zsh..." zsh || return 1
+    apt_install "⏳ installing zsh..." zsh || return 1
   fi
   sudo_drop
   local zsh_install_bin_path
-  zsh_install_bin_path=$(command -v zsh || echo "/usr/bin/zsh")
+  if [[ $INSTALL_SOURCE_FROM == 'source' ]]; then
+    zsh_install_bin_path="$USER_LOCAL_PREFIX_BIN/zsh"
+  else
+    zsh_install_bin_path=$(command -v zsh || echo "/usr/bin/zsh")
+  fi
 
-  if [[ "$(basename "$SHELL")" != "zsh" ]]; then
+  if [[ ! -x "$zsh_install_bin_path" ]]; then
+    print_error "  ❌ zsh binary not found or not executable: $zsh_install_bin_path"
+    [[ $INSTALL_SOURCE_FROM == 'source' ]] && install_dependencies_needs_rm
+    return 1
+  fi
+
+  if [[ "$(basename "${SHELL:-}")" != "zsh" ]]; then
+    if ! grep -qxF "$zsh_install_bin_path" /etc/shells 2>/dev/null; then
+      print_notes "   🔧 adding $zsh_install_bin_path to /etc/shells"
+      if [[ -n "$RUN_WITH_SUDO" ]]; then
+        printf '%s\n' "$zsh_install_bin_path" | sudo_run tee -a /etc/shells >/dev/null || {
+          print_warn "  ⚠️ could not update /etc/shells; chsh may reject $zsh_install_bin_path"
+        }
+      else
+        print_warn "  ⚠️ $zsh_install_bin_path is not in /etc/shells and sudo is unavailable"
+      fi
+    fi
+
     print_info2 "🚀 ZSH :: setting zsh as default shell for user '$USER'"
-    $RUN_WITH_SUDO chsh -s "$zsh_install_bin_path" "$USER" || {
-      print_error "  ❌ failed to change default shell to ZSH. Run 'sudo chsh -s \"$(command -v zsh)\" \"$USER\"' manually."
+    sudo_run chsh -s "$zsh_install_bin_path" "$USER" || {
+      print_error "  ❌ failed to change default shell to ZSH. Run 'sudo chsh -s \"$zsh_install_bin_path\" \"$USER\"' manually."
     }
     sudo_drop
   fi
 
   [[ $INSTALL_SOURCE_FROM == 'source' ]] && install_dependencies_needs_rm
 
-  print_notes "   💡 new installed version :: '$(installed_version zsh --version)'"
+  print_notes "   💡 new installed version :: '$(installed_version "$zsh_install_bin_path" --version)'"
   print_info2 "✅ ZSH :: zsh installed!"
 }
 
 # SERVICE :: install tmux ------------------------------------------------------
 install_tmux() {
   print_info2 "\n🚀 TMUX :: install tmux..."
+  print_notes "   📋 plan :: build pinned tmux from source into ~/.local (sudo may be requested for build dependencies)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/tmux" -V)'"
 
   local packages_tools=(libevent-dev)
@@ -377,12 +407,12 @@ install_tmux() {
   track_install_path "$DEPS_INSTALL_PATH/tmux"
   clone_repo "$VERSION_TMUX_REPO" "$DEPS_INSTALL_PATH/tmux" "$VERSION_TMUX"
   pushd "$DEPS_INSTALL_PATH/tmux" 1>/dev/null
-  bash ./autogen.sh 1>/dev/null
+  run_quiet_hint "⏳ preparing tmux build..." bash ./autogen.sh
 
   print_notes "   🔧 building and installing tmux..."
-  bash ./configure --prefix="$USER_LOCAL_PREFIX/" 1>/dev/null
-  make 1>/dev/null
-  make install 1>/dev/null
+  run_quiet_hint "⏳ configuring tmux..." bash ./configure --prefix="$USER_LOCAL_PREFIX/"
+  run_quiet_hint "⏳ compiling tmux..." make
+  run_quiet_hint "⏳ installing tmux..." make install
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/tmux" 1>/dev/null
   clear_install_paths
@@ -398,6 +428,7 @@ install_tmux() {
 # SERVICE :: install btop ------------------------------------------------------
 install_btop() {
   print_info2 "\n🚀 BTOP :: install btop..."
+  print_notes "   📋 plan :: build pinned btop from source, grant perf capabilities (sudo may be requested)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/btop" -v)'"
 
   local packages_tools=()
@@ -423,15 +454,15 @@ install_btop() {
     rm -rf "$rocm_src" 1>/dev/null
     mkdir -p "$rocm_dir/build"
     pushd "$rocm_dir/build" 1>/dev/null
-    cmake .. 1>/dev/null           # -DBUILD_TESTS=OFF -DENABLE_ESMI_LIB=ON -DBUILD_SHARED_LIBS=OFF
-    make -j "$(nproc)" 1>/dev/null # amd_smi
+    run_quiet cmake .. # -DBUILD_TESTS=OFF -DENABLE_ESMI_LIB=ON -DBUILD_SHARED_LIBS=OFF
+    run_quiet_hint "⏳ compiling rocm-smi..." make -j "$(nproc)"
     popd 1>/dev/null
     rsmi_static='true'
   fi
 
   print_notes "   🔧 building and installing btop..."
-  make -j "$(nproc)" GPU_SUPPORT="true" RSMI_STATIC="$rsmi_static" ROCM_DIR="$rocm_dir" ADDFLAGS="-Wno-dangling-reference -march=native" 1>/dev/null
-  make install PREFIX="$USER_LOCAL_PREFIX" 1>/dev/null
+  run_quiet_hint "⏳ compiling btop..." make -j "$(nproc)" GPU_SUPPORT="true" RSMI_STATIC="$rsmi_static" ROCM_DIR="$rocm_dir" ADDFLAGS="-Wno-dangling-reference -march=native"
+  run_quiet_hint "⏳ installing btop..." make install PREFIX="$USER_LOCAL_PREFIX"
   popd 1>/dev/null
   rm -rf "$DEPS_INSTALL_PATH/btop" 1>/dev/null
   clear_install_paths
@@ -444,8 +475,8 @@ install_btop() {
   fi
   local caps_csv
   printf -v caps_csv '%s,' "${caps[@]}"
-  print_notes "   ⚙️ configuring btop with setcap for $caps_label access without sudo"
-  $RUN_WITH_SUDO setcap "${caps_csv%,}+ep" "$USER_LOCAL_PREFIX_BIN/btop" 1>/dev/null
+  print_notes "   ⚙️ granting btop capabilities for $caps_label access (sudo may be requested)"
+  run_quiet sudo_run setcap "${caps_csv%,}+ep" "$USER_LOCAL_PREFIX_BIN/btop"
   sudo_drop
   install_dependencies_needs_rm
 
@@ -456,8 +487,9 @@ install_btop() {
 # SERVICE :: install hunk ------------------------------------------------------
 install_hunk() {
   print_info2 "\n🚀 HUNK :: install hunk..."
+  print_notes "   📋 plan :: download pinned hunk binary to ~/.local/bin (no sudo required)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/hunk" --version)'"
-  download_github_binary "$VERSION_HUNK_REPO" 'hunkdiff-linux-x64\.tar\.gz'
+  download_github_binary "$VERSION_HUNK_REPO" 'hunkdiff-linux-x64\.tar\.gz' "$USER_LOCAL_PREFIX_BIN" "$VERSION_HUNK"
   print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/hunk" --version)'"
   print_info2 "✅ HUNK :: hunk installed!"
 }
@@ -465,15 +497,56 @@ install_hunk() {
 # SERVICE :: install GitHub CLI ------------------------------------------------
 install_gh() {
   print_info2 "\n🚀 GH :: install GitHub CLI..."
+  print_notes "   📋 plan :: download pinned GitHub CLI release (no sudo required)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/gh" --version)'"
   download_github_binary "$VERSION_GH_REPO" 'gh_.*_linux_amd64\.tar\.gz' "$USER_LOCAL_PREFIX_BIN" "$VERSION_GH"
   print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/gh" --version)'"
   print_info2 "✅ GH :: GitHub CLI installed!"
 }
 
+# SERVICE :: install gh-dash (GitHub dashboard) --------------------------------
+# NOTE: installed as a gh extension; requires gh + gh auth (see ai/docs/GITHUB.md)
+install_gh_dash() {
+  print_info2 "\n🚀 GH-DASH :: install gh-dash..."
+  print_notes "   📋 plan :: install/upgrade gh-dash extension (no sudo required)"
+  command -v gh >/dev/null 2>&1 || {
+    print_error "❌ GH-DASH :: gh not found - install GitHub CLI first (setup -igh)"
+    return 1
+  }
+  if grep -q 'dlvhdr/gh-dash' < <(gh extension list); then
+    print_notes "   💡 gh-dash already installed, upgrading..."
+    run_quiet_hint "⏳ upgrading the gh-dash extension..." \
+      gh extension upgrade dash --force
+  else
+    run_quiet_hint "⏳ installing the gh-dash extension..." \
+      gh extension install dlvhdr/gh-dash
+  fi
+  print_notes "   💡 start it with: gh dash (token via gh auth / GITHUB_TOKEN, see ai/docs/GITHUB.md)"
+  print_info2 "✅ GH-DASH :: gh-dash installed!"
+}
+
+# SERVICE :: install herdr -----------------------------------------------------
+install_herdr() {
+  print_info2 "\n🚀 HERDR :: install herdr..."
+  print_notes "   📋 plan :: download pinned herdr binary to ~/.local/bin (no sudo required)"
+  print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/herdr" --version)'"
+  require_cmds curl || return 1
+  mkdir -p "$USER_LOCAL_PREFIX_BIN"
+  if ! run_quiet_hint "⏳ downloading herdr ($VERSION_HERDR)..." \
+    curl -fsSLo "$USER_LOCAL_PREFIX_BIN/herdr" "$VERSION_HERDR_REPO/releases/download/$VERSION_HERDR/herdr-linux-x86_64"; then
+    rm -f "$USER_LOCAL_PREFIX_BIN/herdr"
+    print_error "❌ HERDR :: download failed."
+    return 1
+  fi
+  chmod +x "$USER_LOCAL_PREFIX_BIN/herdr"
+  print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/herdr" --version)'"
+  print_info2 "✅ HERDR :: herdr installed!"
+}
+
 # SERVICE :: install input (Work Louder) ---------------------------------------
 install_input_linux() {
   print_info2 "\n🚀 INPUT :: install Work Louder Input (AppImage, user-based)..."
+  print_notes "   📋 plan :: download AppImage, install icon/desktop/udev rule (sudo may be requested for udev)"
   require_cmds curl || return 1
 
   local asset_name="input-${VERSION_INPUT_LINUX#v}.AppImage"
@@ -554,6 +627,7 @@ install_input_linux() {
 # SERVICE :: install openlogi -------------------------------------------------
 install_openlogi() {
   print_info2 "\n🚀 OPENLOGI :: install openlogi..."
+  print_notes "   📋 plan :: build openlogi from source, install binaries/desktop/udev/service (sudo may be requested)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/openlogi" --version)'"
   # rustup installs its shims outside this script's fixed PATH.
   export PATH="$HOME/.cargo/bin:$PATH"
@@ -634,9 +708,13 @@ install_openlogi() {
   local build_dir="$openlogi_dir/target/release"
   local binary
   print_notes "   📌 installing binaries to $USER_LOCAL_PREFIX_BIN..."
+  local bin_i=0 bin_total=${#build_crates[@]}
   for binary in "${build_crates[@]}"; do
+    bin_i=$((bin_i + 1))
+    progress_bar "$bin_i" "$bin_total" "openlogi binaries"
     install -Dm755 "$build_dir/$binary" "$USER_LOCAL_PREFIX_BIN/$binary"
   done
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
 
   if [[ $build_desktop == 1 ]]; then
     print_notes "   📌 installing desktop entry and icons..."
@@ -664,7 +742,7 @@ install_openlogi() {
 
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload || true
-    if systemctl --user enable --now openlogi-agent.service; then
+    if systemctl --user enable --now openlogi-agent.service >/dev/null 2>&1; then
       print_notes "   ⚙️ enabled and started openlogi-agent.service for the current user"
     else
       print_error "   ❌ could not start openlogi-agent.service; run 'systemctl --user enable --now openlogi-agent.service' manually"
@@ -689,6 +767,8 @@ install_openlogi() {
 
 # SERVICE :: install android emulator ------------------------------------------
 install_android_emulator() {
+  print_info2 "\n🚀 ANDROID :: setup Android emulator..."
+  print_notes "   📋 plan :: download cmdline-tools and create AVD (no sudo required)"
   export VM_ANDROID_PATH="${VM_ANDROID_PATH:-"$HOME/.android"}"
   export ANDROID_HOME="${ANDROID_HOME:-"$VM_ANDROID_PATH/Sdk"}"
   export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-"$ANDROID_HOME"}"
@@ -719,7 +799,7 @@ install_android_emulator() {
       curl -fsSL -o "$sdk_archive" \
       https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
 
-    unzip -q "$sdk_archive" -d "$ANDROID_HOME/cmdline-tools"
+    run_quiet unzip -q "$sdk_archive" -d "$ANDROID_HOME/cmdline-tools"
     mv "$sdk_extract" "$sdk_latest"
     rm -f "$sdk_archive"
     untrack_install_path "$sdk_archive"
@@ -733,7 +813,7 @@ install_android_emulator() {
   yes | "$sdkmanager" --licenses >/dev/null || true
 
   # "$sdkmanager" --uninstall emulator
-  "$sdkmanager" --update
+  run_quiet_hint "⏳ updating Android SDK tools..." "$sdkmanager" --update
 
   local rc build_tools images devices
   local selected_build_tool selected_image selected_device
@@ -746,7 +826,7 @@ install_android_emulator() {
     return "$rc"
   }
   [[ -n "$selected_build_tool" ]] || { print_notes "   💡 no build-tools selected, skipping"; return 0; }
-  "$sdkmanager" "$selected_build_tool"
+  run_quiet_hint "⏳ installing $selected_build_tool..." "$sdkmanager" "$selected_build_tool"
 
   print_info2 "📋 available system images:"
   images=$("$sdkmanager" --list | grep -Eo 'system-images;android-[0-9][^ ]+' | sort -ur) || true
@@ -758,7 +838,8 @@ install_android_emulator() {
   [[ -n "$selected_image" ]] || { print_notes "   💡 no system image selected, skipping"; return 0; }
 
   print_info2 "📦 installing: $selected_image ..."
-  "$sdkmanager" "platform-tools" "emulator" "$selected_image"
+  run_quiet_hint "⏳ installing platform-tools, emulator and $selected_image..." \
+    "$sdkmanager" "platform-tools" "emulator" "$selected_image"
 
   devices=$("$avdmanager" list devices | grep 'id:' | awk -F'"' '{print $2}' | grep 'pixel_' | sort -ur) || true
   selected_device=$(fzf_select "$devices" "Select device profile:" "Select device profile: " "pro") || {
@@ -772,7 +853,8 @@ install_android_emulator() {
   selected_image_name=$(basename "$selected_image" | tr ';:' '_' | tr -d '[:punct:]')
   avd_name="${selected_image_name}_$(basename "$selected_device")_$(date +%s)"
   print_info2 "📱 creating AVD: $avd_name ..."
-  "$avdmanager" create avd -n "$avd_name" -k "$selected_image" -d "$selected_device" --force
+  run_quiet_hint "⏳ creating AVD $avd_name..." \
+    "$avdmanager" create avd -n "$avd_name" -k "$selected_image" -d "$selected_device" --force
 
   print_info2 "✅ available AVDs:"
   "$emulator" -list-avds
@@ -783,7 +865,8 @@ install_android_emulator() {
 # CODE :: install extensions ---------------------------------------------------
 install_code_ext() {
   if command -v code >/dev/null 2>&1; then
-    print_info2 "\n📦 CODE :: installing VS Code extensions"
+    print_info2 "\n🚀 CODE :: install VS Code extensions..."
+    print_notes "   📋 plan :: install selected VS Code extensions (no sudo required)"
 
     # james-yu.latex-workshop  ms-vscode.live-server ryanluker.vscode-coverage-gutters
     # "github.copilot" "github.copilot-chat"
@@ -799,11 +882,14 @@ install_code_ext() {
       "timonwong.shellcheck" "wayou.vscode-todo-highlight" "yzane.markdown-pdf" "yzhang.markdown-all-in-one"
     )
 
-    local vs_code_ext
+    local vs_code_ext ext_i=0 ext_total=${#vs_code_exts[@]}
     for vs_code_ext in "${vs_code_exts[@]}"; do
+      ext_i=$((ext_i + 1))
+      progress_bar "$ext_i" "$ext_total" "VS Code extensions"
       print_info2 "  📌 installing extension '$vs_code_ext'"
       code --force --install-extension "$vs_code_ext" 1>/dev/null || true
     done
+    command -v deinit_term >/dev/null 2>&1 && deinit_term || true
   else
     print_error "❌ CODE :: code not found, extension install skipped!"
   fi
@@ -812,6 +898,7 @@ install_code_ext() {
 # FONTS :: install -------------------------------------------------------------
 install_fonts() {
   print_info2 "\n📦 FONTS :: downloading fonts"
+  print_notes "   📋 plan :: download/extract fonts and refresh cache (no sudo required)"
 
   # shellcheck disable=SC2034
   local packages_tools=()
@@ -831,14 +918,18 @@ install_fonts() {
   )
   local fonts_dir="$USER_LOCAL_PREFIX/share/fonts"
   local url file_name temp_file repo_name repo_dir archive_type
+  local font_i=0 font_total=${#fonts_urls[@]}
 
   for url in "${fonts_urls[@]}"; do
+    font_i=$((font_i + 1))
+    progress_bar "$font_i" "$font_total" "fonts"
     file_name=$(basename "$url")
     temp_file="$DEPS_INSTALL_PATH/$file_name"
     track_install_path "$temp_file"
 
     print_info2 "  ⬇️ downloading $file_name..."
-    curl -fsL -o "$temp_file" "$url" || {
+    curl -fsSL -o "$temp_file" "$url" || {
+      command -v deinit_term >/dev/null 2>&1 && deinit_term || true
       print_error "  ❌ failed to download $file_name"
       return 1
     }
@@ -858,17 +949,20 @@ install_fonts() {
     case "$archive_type" in
     application/x-xz) # .tar.xz
       tar -xf "$temp_file" -C "$repo_dir" || {
+        command -v deinit_term >/dev/null 2>&1 && deinit_term || true
         print_error "  ❌ failed to extract $file_name"
         return 1
       }
       ;;
     application/zip) # .zip
       unzip -qo "$temp_file" -d "$repo_dir" || {
+        command -v deinit_term >/dev/null 2>&1 && deinit_term || true
         print_error "  ❌ failed to extract $file_name"
         return 1
       }
       ;;
     *)
+      command -v deinit_term >/dev/null 2>&1 && deinit_term || true
       print_error "  ❌ unsupported archive type: $archive_type for $file_name"
       return 1
       ;;
@@ -877,6 +971,7 @@ install_fonts() {
     rm -f "$temp_file"
     untrack_install_path "$temp_file"
   done
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
 
   install_dependencies_needs_rm
 

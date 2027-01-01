@@ -1,6 +1,6 @@
 ---
 # yaml-language-server: $schema=https://gh-dash.dev/schema.json
-# gh-dash config - repo copy, symlinked by `setup-ai -sgd` to
+# gh-dash config - repo copy, symlinked by `setup -sgd` to
 # ~/.config/gh-dash/config.yml. Docs: https://gh-dash.dev/configuration/
 #
 # Goal: one screen with the context that matters - repo, labels, review and CI

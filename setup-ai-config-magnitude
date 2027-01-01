@@ -26,12 +26,12 @@ magnitude_retire_legacy_unit() {
     legacy_target=$(readlink -f -- "$legacy_unit" 2>/dev/null || true)
     source_target=$(readlink -f -- "$source_unit" 2>/dev/null || true)
     if [[ -n "$source_target" && "$legacy_target" == "$source_target" ]]; then
-      systemctl --user disable --now magnitude.service || {
+      systemctl --user disable --now magnitude.service >/dev/null 2>&1 || {
         print_error "❌ MAGNITUDE :: could not disable the old magnitude.service unit."
         return 1
       }
       rm -f -- "$legacy_unit"
-      systemctl --user daemon-reload
+      systemctl --user daemon-reload >/dev/null 2>&1 || true
       print_notes "   🔗 retired the old linked magnitude.service unit."
       return 0
     fi
@@ -151,7 +151,7 @@ setup_magnitude_remote_web() {
   print_notes "   ⚠️  Magnitude uses HTTP here; use only a trusted private network or VPN, or put HTTPS in front."
 
   if systemctl --user is-active --quiet "$unit_name"; then
-    systemctl --user restart "$unit_name"
+    systemctl --user restart "$unit_name" >/dev/null 2>&1 || true
   fi
 }
 
@@ -365,6 +365,7 @@ magnitude_manage_installed_models() {
 # SETUP :: configure Magnitude and stage its OpenCode provider ------------------
 setup_magnitude_opencode() {
   print_section "MAGNITUDE :: model and OpenCode setup"
+  print_notes "   📋 plan :: start Magnitude, select/download model, stage OpenCode provider (no sudo required)"
   local magnitude_bin="$MAGNITUDE_BIN"
   local unit_name="${UNIT_MAGNITUDE##*/}"
   local recommendations_json models_list_json model_rows selected model_id model_json model_state rc wait_count=0 settled_models total_models
@@ -400,19 +401,19 @@ setup_magnitude_opencode() {
   systemctl --user is-active --quiet "$unit_name" 2>/dev/null && service_was_active=1
   magnitude_retire_legacy_unit
   copy_config "$MAGNITUDE_SERVICE_CONFIG" "$UNIT_MAGNITUDE"
-  systemctl --user daemon-reload
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
   setup_magnitude_remote_web
   local_inference_prepare_shared_cache || {
     print_section_end "⚠️ MAGNITUDE :: shared model cache setup failed."
     return 1
   }
   systemctl --user reset-failed "$unit_name" >/dev/null 2>&1 || true
-  if ! systemctl --user enable --now "$unit_name"; then
+  if ! systemctl --user enable --now "$unit_name" >/dev/null 2>&1; then
     print_error "❌ MAGNITUDE :: could not enable and start $unit_name."
     return 1
   fi
   if [[ "$service_was_active" == "1" ]]; then
-    if systemctl --user restart "$unit_name"; then
+    if systemctl --user restart "$unit_name" >/dev/null 2>&1; then
       print_notes "   🚀 MAGNITUDE :: restarted $unit_name with the shared model cache"
     else
       print_error "❌ MAGNITUDE :: could not restart $unit_name; restart it before retrying."

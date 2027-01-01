@@ -11,24 +11,31 @@ set -euo pipefail
 # UPDATE :: check newer tags ---------------------------------------------------
 run_update_check() {
   print_section "🔄 UPDATE :: checking versions"
+  # shellcheck disable=SC2034  # consumed by apply_recorded_updates in setup-helper
+  UPC_AVAILABLE_KEYS=()
+  # shellcheck disable=SC2034
+  UPC_AVAILABLE_VALUES=()
+  # shellcheck disable=SC2034
+  UPC_AVAILABLE_LABELS=()
   print_notes "   🌐 upstream"
   # opencode v2 is tagged but not released, so read tags or the check always
   # offers a v1 downgrade.
-  check_for_newer_tag "$VERSION_OPENCODE_REPO" "$VERSION_OPENCODE" "^v[0-9]" "tags"
-  check_for_newer_tag "$VERSION_HERDR_REPO" "$VERSION_HERDR" "" "releases"
-  check_for_newer_tag "$VERSION_GH_REPO" "$VERSION_GH" "^v[0-9]" "releases"
-  check_for_newer_tag "$VERSION_FILEBROWSER_REPO" "$VERSION_FILEBROWSER" "stable$" "releases"
-  check_for_newer_tag "$VERSION_LLAMACPP_REPO" "$VERSION_LLAMACPP" '^v[0-9]+\.[0-9]+\.[0-9]+$'
-  check_for_newer_tag "$VERSION_MAGNITUDE_REPO" "@magnitudedev/cli@$VERSION_MAGNITUDE" '^@magnitudedev/cli@' "releases"
-  check_for_newer_npm "rea-agents" "$OPENCODE_CONFIG_MCP_REA_VERSION"
-  check_for_newer_npm "@playwright/mcp" "$OPENCODE_CONFIG_MCP_PLAYWRIGHT_VERSION"
-  check_for_newer_npm "playwright" "$OPENCODE_CONFIG_MCP_PLAYWRIGHT_BROWSER_VERSION"
-  check_for_newer_npm "@openviking/opencode-plugin" "$OPENCODE_CONFIG_PLUGIN_OPENVIKING_VERSION"
+  check_for_newer_tag "$VERSION_OPENCODE_REPO" "$VERSION_OPENCODE" "^v[0-9]" "tags" "VERSION_OPENCODE"
+  check_for_newer_tag "$VERSION_OPENCODE_NATIVE_REPO" "$VERSION_OPENCODE_NATIVE" '^cli-rs-v[0-9]' "releases" "VERSION_OPENCODE_NATIVE"
+  check_for_newer_tag "$VERSION_FILEBROWSER_REPO" "$VERSION_FILEBROWSER" "stable$" "releases" "VERSION_FILEBROWSER"
+  check_for_newer_tag "$VERSION_LLAMACPP_REPO" "$VERSION_LLAMACPP" '^v[0-9]+\.[0-9]+\.[0-9]+$' "tags" "VERSION_LLAMACPP"
+  check_for_newer_tag "$VERSION_MAGNITUDE_REPO" "@magnitudedev/cli@$VERSION_MAGNITUDE" '^@magnitudedev/cli@' "releases" "VERSION_MAGNITUDE"
+  check_for_newer_npm "rea-agents" "$OPENCODE_CONFIG_MCP_REA_VERSION" "OPENCODE_CONFIG_MCP_REA_VERSION"
+  check_for_newer_npm "@playwright/mcp" "$OPENCODE_CONFIG_MCP_PLAYWRIGHT_VERSION" "OPENCODE_CONFIG_MCP_PLAYWRIGHT_VERSION"
+  check_for_newer_npm "playwright" "$OPENCODE_CONFIG_MCP_PLAYWRIGHT_BROWSER_VERSION" "OPENCODE_CONFIG_MCP_PLAYWRIGHT_BROWSER_VERSION"
+  check_for_newer_npm "@openviking/opencode-plugin" "$OPENCODE_CONFIG_PLUGIN_OPENVIKING_VERSION" "OPENCODE_CONFIG_PLUGIN_OPENVIKING_VERSION"
 
   print_notes ""
   print_notes "   🧩 REA"
   report_rea_state
   report_installed_versions
+  echo ""
+  apply_recorded_updates "${PWD}/setup-versions.conf"
 }
 
 # UPDATE :: installed vs pinned ------------------------------------------------
@@ -39,10 +46,9 @@ report_installed_versions() {
   print_notes ""
   print_notes "   📦 installed"
   report_pinned_version opencode "$VERSION_OPENCODE" "-ioc" "$USER_LOCAL_PREFIX_BIN/opencode" --version
-  report_pinned_version herdr "$VERSION_HERDR" "-ihrd" "$USER_LOCAL_PREFIX_BIN/herdr" --version
+  report_pinned_version opencode-native "$VERSION_OPENCODE_NATIVE" "-iocn" "$USER_LOCAL_PREFIX_BIN/opencode-native" --version
   report_version_state filebrowser "$VERSION_FILEBROWSER" "-ifb" "$(filebrowser_version)"
   report_version_state llama.cpp "$VERSION_LLAMACPP" "-ill" "$(llamacpp_binary_version)"
-  report_pinned_version gh "$VERSION_GH" "-igh" "$USER_LOCAL_PREFIX_BIN/gh" --version
   report_pinned_version magnitude "$VERSION_MAGNITUDE" "-imag" "$HOME/.magnitude/bin/magnitude" --version
 }
 

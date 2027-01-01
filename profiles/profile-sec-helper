@@ -2,7 +2,6 @@
 
 VM_SEC_USER_AGENT=${VM_SEC_USER_AGENT:-'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0'}
 
-
 ######################################################################
 ##
 ## HELPER:: default
@@ -37,6 +36,7 @@ get_distro_version() {
 ## HELPER:: converter
 ##
 ######################################################################
+if command -v xxd >/dev/null 2>&1; then
 vm_sec_encode_utf8() {
   if [ "$#" -lt 1 ]; then
     echo "Usage: $0 <STRING>"
@@ -44,7 +44,9 @@ vm_sec_encode_utf8() {
   fi
   printf '%s' "$1" | xxd -p -u | sed 's/\(..\)/\\x\1/g'
 }
+fi
 
+if command -v iconv >/dev/null 2>&1 && command -v xxd >/dev/null 2>&1; then
 vm_sec_encode_utf16() {
   if [ "$#" -lt 1 ]; then
     echo "Usage: $0 <STRING>"
@@ -52,7 +54,9 @@ vm_sec_encode_utf16() {
   fi
   printf '%s' "$1" | iconv -f UTF-8 -t UTF-16LE | xxd -p | sed 's/\(..\)\(..\)/\\u{\2\1}/g' | sed 's/\\u{00\([0-9a-fA-F]\{2\}\)}/\\u{\1}/g'
 }
+fi
 
+if command -v base64 >/dev/null 2>&1; then
 vm_sec_encode_base64() {
   if [ "$#" -lt 1 ]; then
     echo "Usage: $0 <STRING>"
@@ -60,3 +64,4 @@ vm_sec_encode_base64() {
   fi
   echo -n "$1" | base64
 }
+fi

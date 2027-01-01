@@ -390,22 +390,32 @@ llamacpp_remove_cached_models() {
     return 0
   fi
   [[ $rc -eq 0 ]] || return "$rc"
+  local rm_total=0 rm_i=0
   while IFS= read -r line; do
     [[ -n "$line" && "$line" != "none" ]] || continue
+    rm_total=$((rm_total + 1))
+  done <<<"$selection"
+  while IFS= read -r line; do
+    [[ -n "$line" && "$line" != "none" ]] || continue
+    rm_i=$((rm_i + 1))
+    progress_bar "$rm_i" "$rm_total" "remove cached models"
     name="${line#*$'\t'}"
     [[ -n "$name" ]] || continue
     repo_dir="$hub/$name"
     if [[ "$name" != models--* || "$name" == */* || ! -d "$repo_dir" || -L "$repo_dir" ]]; then
+      command -v deinit_term >/dev/null 2>&1 && deinit_term || true
       print_error "❌ LLAMACPP :: refusing unsafe cache path: $repo_dir"
       return 1
     fi
     if rm -rf -- "$repo_dir"; then
       print_notes "   🗑️  removed cached model repo: $name"
     else
+      command -v deinit_term >/dev/null 2>&1 && deinit_term || true
       print_error "❌ LLAMACPP :: could not remove $repo_dir"
       return 1
     fi
   done <<<"$selection"
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
 }
 
 # HELPERS :: download one catalog model into the shared cache --------------------
@@ -509,6 +519,7 @@ llamacpp_select_web_ui() {
 # installs the systemd --user unit and regenerates the opencode provider.
 setup_llamacpp() {
   print_section "LLAMACPP :: config"
+  print_notes "   📋 plan :: select/download model, write env/preset, install user service (no sudo required)"
   local llama_bin="$USER_LOCAL_PREFIX_BIN/llama-server"
   if [[ ! -x "$llama_bin" ]]; then
     print_notes "   ⚠️  llama-server not found - run '$0 -ill' first"
@@ -540,7 +551,7 @@ setup_llamacpp() {
   fi
   if [[ "${LOCAL_INFERENCE_MAGNITUDE_CACHE_CHANGED:-0}" == "1" ]] &&
     systemctl --user is-active --quiet "${UNIT_MAGNITUDE##*/}" 2>/dev/null; then
-    if systemctl --user restart "${UNIT_MAGNITUDE##*/}"; then
+    if systemctl --user restart "${UNIT_MAGNITUDE##*/}" >/dev/null 2>&1; then
       print_notes "   🚀 MAGNITUDE :: restarted to use the shared model cache"
     else
       print_notes "   ⚠️  MAGNITUDE :: could not restart after the cache change"
@@ -1101,7 +1112,7 @@ llamacpp_install_service() {
     fi
   fi
 
-  systemctl --user daemon-reload
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
   if systemctl --user enable "$LLAMACPP_UNIT_NAME" >/dev/null 2>&1; then
     print_notes "   🔗 LLAMACPP :: enabled $LLAMACPP_UNIT_NAME"
   else
@@ -1112,7 +1123,7 @@ llamacpp_install_service() {
   # the new env/preset. Classic mode only auto-starts once its model is cached;
   # otherwise a restart would trigger a model download behind the user's back.
   if [[ "$LLAMACPP_ROUTER" == "1" || "$model_cached" == "1" ]]; then
-    if systemctl --user restart "$LLAMACPP_UNIT_NAME"; then
+    if systemctl --user restart "$LLAMACPP_UNIT_NAME" >/dev/null 2>&1; then
       print_notes "   🚀 LLAMACPP :: restarted $LLAMACPP_UNIT_NAME"
     else
       print_notes "   ⚠️  start failed - check: journalctl --user -u $LLAMACPP_UNIT_NAME -n 30"

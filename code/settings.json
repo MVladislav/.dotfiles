@@ -376,9 +376,7 @@
   },
   "[yaml]": {
     // "editor.defaultFormatter": "redhat.vscode-yaml",
-    "editor.defaultFormatter": "esbenp.prettier-vscode",
-    "editor.autoIndent": "none",
-    "diffEditor.ignoreTrimWhitespace": true
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
   },
   "yaml.maxItemsComputed": 99999,
   "[json]": {
@@ -401,9 +399,7 @@
   "[markdown]": {
     "editor.defaultFormatter": "esbenp.prettier-vscode",
     "files.trimTrailingWhitespace": false,
-    "editor.formatOnPaste": true,
-    "editor.formatOnType": true,
-    "diffEditor.ignoreTrimWhitespace": true
+    "editor.formatOnType": true
   },
   "markdown-preview-github-styles.colorTheme": "light",
   "markdown.preview.scrollEditorWithPreview": true,
@@ -440,12 +436,10 @@
     "editor.defaultFormatter": "charliermarsh.ruff",
     "editor.insertSpaces": true,
     "editor.tabSize": 4,
-    "editor.formatOnSave": true,
     "editor.codeActionsOnSave": {
       "source.organizeImports": "explicit"
     },
-    "editor.formatOnType": true,
-    "diffEditor.ignoreTrimWhitespace": true
+    "editor.formatOnType": true
   },
   // "python.languageServer": "None",
   "python.analysis.ignore": ["*"],
@@ -473,12 +467,9 @@
   "rust-analyzer.check.features": "all",
   "rust-analyzer.check.extraArgs": ["--target-dir", ".rust-analyzer/target"],
   "[shellscript]": {
-    "editor.defaultFormatter": "timonwong.shellcheck",
-    "files.eol": "\n"
+    "editor.defaultFormatter": "foxundermoon.shell-format"
   },
   "shellcheck.run": "onSave",
-  // "shellcheck.executablePath": "/snap/bin/shellcheck",
-  // "shellcheck.useWorkspaceRootAsCwd": true,
   "[c]": {
     // "editor.defaultFormatter": "ms-vscode.cpptools"
   },

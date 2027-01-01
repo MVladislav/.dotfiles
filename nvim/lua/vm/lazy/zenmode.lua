@@ -1,6 +1,10 @@
 return {
   {
     "folke/zen-mode.nvim",
+    keys = {
+      { "<leader>zz", mode = "n", desc = "Zen mode (130 columns)" },
+      { "<leader>zZ", mode = "n", desc = "Zen mode (80 columns, no numbers)" },
+    },
     config = function()
       local zen = require("zen-mode")
       local ui = require("config.ui")
@@ -17,7 +21,7 @@ return {
         vim.wo.number = true
         vim.wo.rnu = true
         ui.ColorMyPencils()
-      end)
+      end, { desc = "Zen mode (130 columns)" })
 
       vim.keymap.set("n", "<leader>zZ", function()
         zen.setup({
@@ -32,7 +36,7 @@ return {
         vim.wo.rnu = false
         vim.opt.colorcolumn = "0"
         ui.ColorMyPencils()
-      end)
+      end, { desc = "Zen mode (80 columns, no numbers)" })
     end,
   },
 }

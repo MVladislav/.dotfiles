@@ -24,11 +24,10 @@
   followTags = true
 [pull]
   ff = only
-  default = current
   rebase = true
 [merge]
-  # conflictSyle = diff3
-  conflictSyle = zdiff3
+  # conflictStyle = diff3
+  conflictStyle = zdiff3
 [rebase]
   autoStash = true
   missingCommitsCheck = warn

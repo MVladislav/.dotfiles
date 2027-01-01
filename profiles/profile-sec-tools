@@ -13,16 +13,23 @@ VM_SEC_USER_AGENT=${VM_SEC_USER_AGENT:-'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; 
 ## DEFAULTS:: Snippets
 ##
 ######################################################################
-alias vm_sec_csv_telnet='USER="-f root" telnet -a' # GNU InetUtils 1.9.3
+if command -v telnet >/dev/null 2>&1; then
+  alias vm_sec_csv_telnet='USER="-f root" telnet -a' # GNU InetUtils 1.9.3
+fi
 
 ######################################################################
 ##
 ## FUNCTIONS:: server/reverse
 ##
 ######################################################################
-alias vm_sec_server='python3 -m http.server 4445'
-alias vm_sec_tunnel='ngrok http 4445'
+if command -v python3 >/dev/null 2>&1; then
+  alias vm_sec_server='python3 -m http.server 4445'
+fi
+if command -v ngrok >/dev/null 2>&1; then
+  alias vm_sec_tunnel='ngrok http 4445'
+fi
 
+if command -v curl >/dev/null 2>&1; then
 vm_sec_curl_up() {
   if [ "$#" -lt 2 ]; then
     echo "Usage: $0 <FILE> <URL>"
@@ -31,7 +38,9 @@ vm_sec_curl_up() {
 
   curl -F file=@"$1" "$2"
 }
+fi
 
+if command -v openssl >/dev/null 2>&1; then
 vm_sec_server_ssl() {
   if [ "$#" -lt 1 ]; then
     echo "Usage: $0 <FILE-TO-SAVE> [KEY-PEM] [CERT-PEM] [PORT]"
@@ -132,3 +141,4 @@ vm_sec_create_cert() {
 
   echo "Certificates created successfully!"
 }
+fi

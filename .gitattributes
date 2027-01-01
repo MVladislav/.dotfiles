@@ -1,7 +1,26 @@
 * text=auto
 *.sh text eol=lf
 
+setup* text eol=lf
+bin/* text eol=lf
+profiles/* text eol=lf
+tests/*.sh text eol=lf
+tests/*.zsh text eol=lf
+zsh/zshrc text eol=lf
+zsh/*.zsh text eol=lf
+git/commit-msg text eol=lf
+git/pre-commit text eol=lf
+
 *.sh linguist-detectable=true
+setup* linguist-detectable=true
+bin/* linguist-detectable=true
+profiles/* linguist-detectable=true
+tests/*.sh linguist-detectable=true
+tests/*.zsh linguist-detectable=true
+zsh/zshrc linguist-detectable=true
+zsh/*.zsh linguist-detectable=true
+git/commit-msg linguist-detectable=true
+git/pre-commit linguist-detectable=true
 *.yml linguist-detectable=true
 *.yaml linguist-detectable=true
 *.md linguist-documentation

@@ -9,6 +9,10 @@ main() {
   local valid_types=(randrw rw randread randwrite read write)
   local GO_INTERACTIVE=no
 
+  for cmd in fio jq nproc; do
+    command -v "$cmd" >/dev/null 2>&1 || { echo "ERROR: Missing dependency: '$cmd'." >&2; exit 1; }
+  done
+
   echo "============================================="
   echo " FIO Disk Performance Test"
   echo "============================================="

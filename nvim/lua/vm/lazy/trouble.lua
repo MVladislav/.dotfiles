@@ -30,12 +30,12 @@ return {
     {
       "<leader>tt",
       "<cmd>Trouble diagnostics toggle focus=true filter.buf=0<cr>",
-      desc = "Trouble: Toggle diagnostics",
+      desc = "Trouble: Toggle buffer diagnostics",
     },
     {
       "<leader>tT",
       "<cmd>Trouble diagnostics toggle focus=true<cr>",
-      desc = "Trouble: Toggle buffer diagnostics",
+      desc = "Trouble: Toggle diagnostics",
     },
     {
       "<leader>ts",

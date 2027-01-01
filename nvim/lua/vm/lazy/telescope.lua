@@ -2,14 +2,45 @@
 return {
   {
     "nvim-telescope/telescope-ui-select.nvim",
+    lazy = true,
   },
   {
-    'nvim-telescope/telescope.nvim',
-    tag = 'v0.2.1',
+    "nvim-telescope/telescope.nvim",
+    tag = "v0.2.1",
     dependencies = {
       "nvim-lua/plenary.nvim",
       "nvim-telescope/telescope-ui-select.nvim",
-      { 'nvim-telescope/telescope-fzf-native.nvim', build = 'make' },
+      { "nvim-telescope/telescope-fzf-native.nvim", build = "make" },
+    },
+    cmd = "Telescope",
+    keys = {
+      { "<leader>ff", function() require("telescope.builtin").find_files() end, desc = "Find files" },
+      { "<C-p>", function() require("telescope.builtin").git_files() end, desc = "Git files" },
+      { "<leader>fg", function() require("telescope.builtin").live_grep() end, desc = "Live grep" },
+      {
+        "<leader>fws",
+        function()
+          local word = vim.fn.expand("<cword>")
+          require("telescope.builtin").grep_string({ search = word })
+        end,
+        desc = "Grep word under cursor",
+      },
+      {
+        "<leader>fWs",
+        function()
+          local word = vim.fn.expand("<cWORD>")
+          require("telescope.builtin").grep_string({ search = word })
+        end,
+        desc = "Grep WORD under cursor",
+      },
+      {
+        "<leader>fs",
+        function()
+          require("telescope.builtin").grep_string({ search = vim.fn.input("Grep > ") })
+        end,
+        desc = "Grep string",
+      },
+      { "<leader>vh", function() require("telescope.builtin").help_tags() end, desc = "Help tags" },
     },
     config = function()
       require("telescope").setup({
@@ -25,27 +56,7 @@ return {
         },
       })
 
-      local builtin = require('telescope.builtin')
-      vim.keymap.set('n', '<leader>ff', builtin.find_files, {})
-      vim.keymap.set('n', '<C-p>', builtin.git_files, {})
-      vim.keymap.set('n', '<leader>fg', builtin.live_grep, {})
-
-      vim.keymap.set('n', '<leader>fws', function()
-        local word = vim.fn.expand("<cword>")
-        builtin.grep_string({ search = word })
-      end)
-      vim.keymap.set('n', '<leader>fWs', function()
-        local word = vim.fn.expand("<cWORD>")
-        builtin.grep_string({ search = word })
-      end)
-
-      vim.keymap.set('n', '<leader>fs', function()
-        builtin.grep_string({ search = vim.fn.input("Grep > ") })
-      end)
-
-      vim.keymap.set('n', '<leader>vh', builtin.help_tags, {})
-
       require("telescope").load_extension("ui-select")
-    end
-  }
+    end,
+  },
 }

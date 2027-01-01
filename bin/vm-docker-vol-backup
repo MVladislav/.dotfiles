@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-PATH=/usr/bin:/usr/local/bin:/bin:/usr/sbin:/sbin
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
 
 # --- Error Handling ----------------------------------------------------------
 trap 'echo "ERROR: Unexpected error on line $LINENO (command: $BASH_COMMAND)." >&2' ERR
-trap "echo 'ERROR: Script failed: see failed command above. Exiting.'; exit 1" ERR
-trap cleanup EXIT ERR
+trap cleanup EXIT
 
 # --- Global Variables --------------------------------------------------------
 # Backup mode

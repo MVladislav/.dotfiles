@@ -387,7 +387,8 @@ if check_command_q multipass; then
       return 1
     fi
 
-    TMP_CLOUD_INIT=~/vm_quick_ubuntu_cloud_init.yaml
+    local tmp_cloud_init vm_name_version
+    tmp_cloud_init=$(mktemp --suffix=.yaml) || return 1
     {
       echo '#cloud-config'
       echo 'packages_update: true'
@@ -397,23 +398,23 @@ if check_command_q multipass; then
       echo '  - neofetch'
       echo 'ssh_authorized_keys:'
       echo '  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJOBsi+JPb9GLFKA83kRpaphBrvb2uM9r0U0S+SPx1Mo ansible-admin'
-    } >"$TMP_CLOUD_INIT"
+    } >"$tmp_cloud_init"
 
     # Clean up VM name by removing dots and replacing colons with hyphens
-    VM_NAME_VERSION=$(echo "$1" | sed 's|\.||g' | tr ':' '-')
+    vm_name_version=$(printf '%s' "$1" | sed 's|\.||g' | tr ':' '-')
 
     # Launch the VM with multipass
-    multipass launch "$1" -n "ubuntu-$VM_NAME_VERSION" -c 2 -d 16G -m 4G --cloud-init "$TMP_CLOUD_INIT" || {
+    multipass launch "$1" -n "ubuntu-$vm_name_version" -c 2 -d 16G -m 4G --cloud-init "$tmp_cloud_init" || {
       echo "Failed to launch VM."
-      rm "$TMP_CLOUD_INIT"
+      rm -f "$tmp_cloud_init"
       return 1
     }
 
     # Remove cloud-init file after VM creation
-    rm "$TMP_CLOUD_INIT"
+    rm -f "$tmp_cloud_init"
 
     # Run an optional post-creation command, default to 'neofetch' if not provided
-    multipass exec "ubuntu-$VM_NAME_VERSION" -- sh -c "${2:-neofetch}"
+    multipass exec "ubuntu-$vm_name_version" -- sh -c "${2:-neofetch}"
   }
 
   vm_quick_multipass_ubuntu_rm() {
@@ -423,14 +424,15 @@ if check_command_q multipass; then
     fi
 
     # Clean up VM name
-    VM_NAME_VERSION=$(echo "$1" | sed 's|\.||g' | tr ':' '-')
+    local vm_name_version
+    vm_name_version=$(printf '%s' "$1" | sed 's|\.||g' | tr ':' '-')
 
     # Stop, delete, and purge the VM
-    multipass stop "ubuntu-$VM_NAME_VERSION" || {
+    multipass stop "ubuntu-$vm_name_version" || {
       echo "Failed to stop VM."
       return 1
     }
-    multipass delete "ubuntu-$VM_NAME_VERSION" || {
+    multipass delete "ubuntu-$vm_name_version" || {
       echo "Failed to delete VM."
       return 1
     }

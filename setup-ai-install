@@ -11,18 +11,88 @@ set -euo pipefail
 # SERVICE :: install opencode --------------------------------------------------
 install_opencode() {
   print_info2 "\n🚀 OPENCODE :: install opencode..."
+  print_notes "   📋 plan :: download pinned opencode binary to ~/.local/bin (no sudo required)"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/opencode" --version)'"
   local version
   version="${VERSION_OPENCODE#v}" # npm versions carry no leading "v", the pin does
   mkdir -p "$USER_LOCAL_PREFIX_BIN"
   # stream the member out of the tarball: unpacking into a temp dir needs ~3x the
   # binary in $TMPDIR, which is a small tmpfs on some hosts
-  curl -fsSL "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-${version}.tgz" |
-    tar -xzO package/bin/opencode > "$USER_LOCAL_PREFIX_BIN/opencode.tmp"
+  print_notes "   ⏳ downloading opencode ${version}..."
+  if ! curl -fsSL "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-${version}.tgz" |
+    tar -xzO package/bin/opencode > "$USER_LOCAL_PREFIX_BIN/opencode.tmp"; then
+    rm -f "$USER_LOCAL_PREFIX_BIN/opencode.tmp"
+    print_error "❌ OPENCODE :: download failed."
+    return 1
+  fi
   mv "$USER_LOCAL_PREFIX_BIN/opencode.tmp" "$USER_LOCAL_PREFIX_BIN/opencode"
   chmod +x "$USER_LOCAL_PREFIX_BIN/opencode"
   print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/opencode" --version)'"
   print_info2 "✅ OPENCODE :: opencode installed!"
+}
+
+# SERVICE :: install opencode native (Rust preview) ----------------------------
+install_opencode_native() {
+  print_info2 "\n🚀 OPENCODE-NATIVE :: install opencode native (Rust preview)..."
+  print_notes "   📋 plan :: download pinned opencode-native release to ~/.local/bin/opencode-native (no sudo required)"
+  print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/opencode-native" --version)'"
+
+  require_cmds curl tar file || return 1
+
+  local version="${VERSION_OPENCODE_NATIVE:?VERSION_OPENCODE_NATIVE is not configured}"
+  local repo_url="${VERSION_OPENCODE_NATIVE_REPO:?VERSION_OPENCODE_NATIVE_REPO is not configured}"
+  local repo_path asset_name asset_url tmp_dir bin_path
+
+  if [[ "$repo_url" =~ ^https://github\.com/([^/]+)/([^/]+)$ ]]; then
+    repo_path="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}"
+  else
+    print_error "❌ OPENCODE-NATIVE :: could not parse repo URL: $repo_url"
+    return 1
+  fi
+
+  asset_name="opencode-native-${version#cli-rs-v}-x86_64-unknown-linux-gnu.tar.gz"
+  asset_url="https://github.com/${repo_path}/releases/download/${version}/${asset_name}"
+
+  tmp_dir=$(mktemp -d)
+  track_install_path "$tmp_dir"
+  mkdir -p "$USER_LOCAL_PREFIX_BIN"
+
+  if ! run_quiet_hint "⏳ downloading opencode-native ${version}..." \
+    curl -fsSL "$asset_url" -o "$tmp_dir/$asset_name"; then
+    rm -rf "$tmp_dir"
+    untrack_install_path "$tmp_dir"
+    print_error "❌ OPENCODE-NATIVE :: download failed."
+    return 1
+  fi
+
+  if ! run_quiet tar -xzf "$tmp_dir/$asset_name" -C "$tmp_dir"; then
+    rm -rf "$tmp_dir"
+    untrack_install_path "$tmp_dir"
+    print_error "❌ OPENCODE-NATIVE :: could not extract $asset_name."
+    return 1
+  fi
+
+  bin_path=$(find "$tmp_dir" -type f -name 'opencode-native' | while read -r f; do
+    if grep -qE 'ELF|Mach-O|PE32' < <(file "$f"); then
+      echo "$f"
+      break
+    fi
+  done)
+
+  if [[ -z "$bin_path" ]]; then
+    rm -rf "$tmp_dir"
+    untrack_install_path "$tmp_dir"
+    print_error "❌ OPENCODE-NATIVE :: opencode-native binary not found in archive."
+    return 1
+  fi
+
+  install -Dm755 "$bin_path" "$USER_LOCAL_PREFIX_BIN/opencode-native"
+  rm -rf "$tmp_dir"
+  untrack_install_path "$tmp_dir"
+
+  print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/opencode-native" --version)'"
+  print_notes "   💡 old CLI remains available as: opencode"
+  print_info2 "✅ OPENCODE-NATIVE :: opencode-native installed!"
 }
 
 # SERVICE :: install Playwright browser ----------------------------------------
@@ -30,6 +100,7 @@ install_opencode() {
 # does not install system packages or use sudo.
 install_playwright_browser() {
   print_info2 "\n🚀 PLAYWRIGHT :: install headless Chromium..."
+  print_notes "   📋 plan :: download Playwright Chromium shell into user cache (no sudo required)"
   require_cmds node npx || return 1
 
   local version="$OPENCODE_CONFIG_MCP_PLAYWRIGHT_BROWSER_VERSION"
@@ -52,53 +123,14 @@ install_playwright_browser() {
   print_info2 "✅ PLAYWRIGHT :: headless Chromium installed!"
 }
 
-# SERVICE :: install herdr --------------------------------------------------
-install_herdr() {
-  print_info2 "\n🚀 HERDR :: install herdr..."
-  print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/herdr" --version)'"
-  mkdir -p "$USER_LOCAL_PREFIX_BIN"
-  curl -fsSLo "$USER_LOCAL_PREFIX_BIN/herdr" "$VERSION_HERDR_REPO/releases/download/$VERSION_HERDR/herdr-linux-x86_64"
-  chmod +x "$USER_LOCAL_PREFIX_BIN/herdr"
-  print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/herdr" --version)'"
-  print_info2 "✅ HERDR :: herdr installed!"
-}
-
-# SERVICE :: install gh (GitHub CLI) -------------------------------------------
-install_gh() {
-  print_info2 "\n🚀 GH :: install GitHub CLI..."
-  print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/gh" --version)'"
-  download_github_binary "$VERSION_GH_REPO" 'gh_.*_linux_amd64\.tar\.gz' "$USER_LOCAL_PREFIX_BIN" "$VERSION_GH"
-  print_notes "   💡 new installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/gh" --version)'"
-  print_notes "   💡 authenticate: gh auth login (or reuse GITHUB_TOKEN, see ai/docs/GITHUB.md)"
-  print_info2 "✅ GH :: GitHub CLI installed!"
-}
-
-# SERVICE :: install gh-dash (GitHub dashboard) ---------------------------------
-# NOTE: installed as a gh extension; requires gh + gh auth (see ai/docs/GITHUB.md)
-install_gh_dash() {
-  print_info2 "\n🚀 GH-DASH :: install gh-dash..."
-  command -v gh >/dev/null 2>&1 || {
-    print_notes "   ⚠️  gh not found - install GitHub CLI first (setup-ai -igh)"
-    return 0
-  }
-  if grep -q '^gh-dash' < <(gh extension list); then
-    print_notes "   💡 gh-dash already installed, upgrading..."
-    run_quiet_hint "⏳ upgrading the gh-dash extension..." \
-      gh extension upgrade gh-dash --force
-  else
-    run_quiet_hint "⏳ installing the gh-dash extension..." \
-      gh extension install dlvhdr/gh-dash
-  fi
-  print_notes "   💡 start it with: gh dash (token via gh auth / GITHUB_TOKEN, see ai/docs/GITHUB.md)"
-  print_info2 "✅ GH-DASH :: gh-dash installed!"
-}
-
 # SERVICE :: install filebrowser -----------------------------------------------
 install_filebrowser() {
   print_info2 "\n🚀 FILEBROWSER :: install filebrowser (Quantum fork)..."
+  print_notes "   📋 plan :: download pinned filebrowser binary (no sudo required)"
   print_notes "   💡 current installed version :: '$(filebrowser_version)'"
   mkdir -p "$USER_LOCAL_PREFIX_BIN"
-  curl -fsSLo "$USER_LOCAL_PREFIX_BIN/filebrowser" "$VERSION_FILEBROWSER_REPO/releases/download/$VERSION_FILEBROWSER/linux-amd64-filebrowser"
+  run_quiet_hint "⏳ downloading filebrowser ($VERSION_FILEBROWSER)..." \
+    curl -fsSLo "$USER_LOCAL_PREFIX_BIN/filebrowser" "$VERSION_FILEBROWSER_REPO/releases/download/$VERSION_FILEBROWSER/linux-amd64-filebrowser"
   chmod +x "$USER_LOCAL_PREFIX_BIN/filebrowser"
   print_notes "   💡 new installed version :: '$(filebrowser_version)'"
   print_info2 "✅ FILEBROWSER :: filebrowser installed!"
@@ -114,13 +146,14 @@ filebrowser_version() {
 # SERVICE :: install rea ------------------------------------------------------
 install_rea() {
   print_info2 "\n🚀 REA :: install rea..."
+  print_notes "   📋 plan :: install rea-agents via npm, free analysis engines, JADX bridge (sudo may be requested for apt)"
   local version="${OPENCODE_CONFIG_MCP_REA_VERSION:?REA version is not configured}"
   print_notes "   💡 current installed version :: '$(installed_version "$USER_LOCAL_PREFIX_BIN/rea" --version)'"
 
   require_cmds node npm || return 1
   mkdir -p "$USER_LOCAL_PREFIX"
 
-  if ! run_quiet_hint "   ⏳ installing rea-agents@${version} into ${USER_LOCAL_PREFIX}..." \
+  if ! run_quiet_hint "⏳ installing rea-agents@${version} into ${USER_LOCAL_PREFIX}..." \
     npm install --global --prefix "$USER_LOCAL_PREFIX" --no-fund --no-audit "rea-agents@${version}"; then
     print_error "❌ REA :: npm install failed."
     return 1
@@ -140,6 +173,7 @@ install_rea() {
 # optional; the OpenCode plugin only needs the server.
 install_openviking() {
   print_info2 "\n🚀 OPENVIKING :: install openviking..."
+  print_notes "   📋 plan :: install uv (if needed) and openviking tool (no sudo required)"
   print_notes "   💡 current installed version :: '$(openviking_version)'"
   require_cmds curl || return 1
 
@@ -155,7 +189,7 @@ install_openviking() {
 
   if ! command -v uv >/dev/null 2>&1; then
     print_notes "   📥 installing uv..."
-    run_quiet_hint "   ⏳ downloading the uv installer..." \
+    run_quiet_hint "⏳ downloading the uv installer..." \
       sh -c 'curl -LsSf https://astral.sh/uv/install.sh | sh' || {
       print_error "❌ OPENVIKING :: uv install failed."
       return 1
@@ -169,7 +203,7 @@ install_openviking() {
 
   # pip/cmake/ninja: uv tool envs have no pip, and the setup wizard's local
   # embedding installs llama-cpp-python. No --python pin: uv uses its default.
-  run_quiet_hint "   ⏳ installing ${package_spec}..." \
+  run_quiet_hint "⏳ installing ${package_spec}..." \
     uv tool install "$package_spec" --upgrade \
       --with pip --with cmake --with ninja || return 1
 
@@ -196,6 +230,7 @@ install_rea_engines() {
 # SERVICE :: install jadx -----------------------------------------------------
 install_jadx() {
   print_info2 "\n🚀 JADX :: install jadx-headless-mcp bridge..."
+  print_notes "   📋 plan :: install JDK + download pinned JADX bridge (sudo may be requested for apt)"
   local version="${OPENCODE_CONFIG_MCP_REA_JADX_VERSION:?JADX version is not configured}"
   local jar_sha="${OPENCODE_CONFIG_MCP_REA_JADX_SHA256:?JADX checksum is not configured}"
   local jar_name="jadx-headless-mcp-${version}-all.jar"
@@ -214,7 +249,7 @@ install_jadx() {
 
   mkdir -p "$jar_dir"
   if [[ ! -f "$jar_path" ]] || [[ "$(sha256sum "$jar_path" 2>/dev/null | awk '{print $1}')" != "$jar_sha" ]]; then
-    run_quiet_hint "   ⏳ downloading jadx-headless-mcp ${version}..." \
+    run_quiet_hint "⏳ downloading jadx-headless-mcp ${version}..." \
       curl -fsSL -o "$jar_path" "$jar_url" || {
         print_error "❌ JADX :: download failed"
         rm -f "$jar_path"
@@ -237,6 +272,7 @@ install_jadx() {
 # SERVICE :: install hopper ----------------------------------------------------
 install_hopper() {
   print_info2 "\n🚀 HOPPER :: install Hopper demo..."
+  print_notes "   📋 plan :: verify and install the pinned Hopper demo package (sudo may be requested)"
   require_cmds curl jq sha1sum dpkg base64 || return 1
 
   # Official Linux packages are x86_64-only; this installer handles apt hosts.
@@ -279,7 +315,7 @@ install_hopper() {
   local deb_path="$cache_dir/$deb_name"
 
   if [[ ! -f "$deb_path" ]] || [[ "$(sha1sum "$deb_path" 2>/dev/null | awk '{print $1}')" != "$deb_sha1" ]]; then
-    run_quiet_hint "   ⏳ downloading Hopper demo ($deb_name, ~34MB)..." \
+    run_quiet_hint "⏳ downloading Hopper demo ($deb_name, ~34MB)..." \
       curl -fsSL -A "Mozilla/5.0" -o "$deb_path" "$deb_url" || {
         print_error "❌ HOPPER :: download failed"
         rm -f "$deb_path"
@@ -301,7 +337,7 @@ install_hopper() {
   local sig_path="$cache_dir/release.sig"
   local gpg_home="$cache_dir/gnupg"
   if [[ ! -s "$key_path" ]]; then
-    run_quiet_hint "   ⏳ downloading Hopper signing key..." \
+    run_quiet_hint "⏳ downloading Hopper signing key..." \
       curl -fsSL -A "Mozilla/5.0" -o "$key_path" "$key_url" || {
         print_error "❌ HOPPER :: could not download signing key"
         rm -f "$key_path"
@@ -330,14 +366,13 @@ install_hopper() {
     return 1
   fi
 
-  # Install the verified package. RUN_WITH_SUDO is either empty or "sudo".
-  # shellcheck disable=SC2086
-  if ! run_quiet_hint "   ⏳ installing Hopper package..." \
-    $RUN_WITH_SUDO dpkg -i "$deb_path"; then
+  # Install the verified package, prompting for sudo at the point of use.
+  if ! run_quiet_hint "⏳ installing Hopper package (sudo may ask for your password)..." \
+    sudo_run dpkg -i "$deb_path"; then
     print_notes "   ⚠️  dpkg reported errors; fixing dependencies..."
-    # shellcheck disable=SC2086
-    run_quiet $RUN_WITH_SUDO "${APT_ENV[@]}" apt-get -f install -y || true
+    run_quiet sudo_run "${APT_ENV[@]}" apt-get -f install -y -qqq || true
   fi
+  sudo_drop
 
   # Install the matching libpython if the one Hopper needs is not loadable.
   local pyver
@@ -376,7 +411,8 @@ install_rea_optional_hopper() {
   fi
 
   local answer=""
-  read -r -p "   Install Hopper (free demo) for deep binary analysis? [y/N] " answer || true
+  print_read "   Install Hopper (free demo) for deep binary analysis? [y/N] "
+  read -r answer || true
   case "$answer" in
   [Yy]*)
     install_hopper || print_notes "   ⚠️  Hopper install failed; see ai/docs/REA.md"

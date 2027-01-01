@@ -1,13 +1,20 @@
 # ~/.zshrc
 
 # ---------------------------------------------------------------------------
+# Paths (override ZSH_CUSTOM / ZSH_CACHE_DIR / ZSH_PROMPT before sourcing)
+# ---------------------------------------------------------------------------
+: "${ZSH_CUSTOM:=$HOME/.zsh/custom}"
+: "${ZSH_CACHE_DIR:=$HOME/.zsh/cache}"
+zsh_custom_p="$ZSH_CUSTOM/plugins"
+[[ -d "$ZSH_CACHE_DIR" ]] || mkdir -p "$ZSH_CACHE_DIR"
+
+# ---------------------------------------------------------------------------
 # History settings
 # ---------------------------------------------------------------------------
 HISTFILE="$HOME/.zsh_history"     # Path where shell history is stored
 HISTSIZE=1000000                  # Number of lines to keep in memory
 HISTFILESIZE=1000000              #
 SAVEHIST=1000000                  # Number of lines to save to $HISTFILE
-HISTCONTROL=ignoreboth            # don't put duplicate lines or lines starting with space
 
 # History behavior tuning
 setopt EXTENDED_HISTORY           # Include timestamp and duration in history
@@ -19,7 +26,6 @@ setopt HIST_FIND_NO_DUPS          # Skip duplicates when searching history
 setopt HIST_IGNORE_SPACE          # Skip commands starting with a space
 setopt HIST_SAVE_NO_DUPS          # Prevent duplicate entries from being written
 setopt HIST_REDUCE_BLANKS         # Strip superfluous whitespace
-setopt HIST_IGNORE_DUPS           # Ignore duplicated commands history list
 
 # ---------------------------------------------------------------------------
 # Directory navigation
@@ -52,7 +58,7 @@ zstyle ':completion:*' special-dirs true                                        
 zstyle ':completion:*:cd:*' tag-order local-directories directory-stack path-directories    # disable named-directories autocompletion
 # zstyle '*' single-ignored show                                                            # ...
 zstyle ':completion:*' use-cache true
-zstyle ':completion:*' cache-path "$HOME/.zsh/cache"
+zstyle ':completion:*' cache-path "$ZSH_CACHE_DIR"
 zstyle ':completion:*' matcher-list 'm:{[:lower:][:upper:]}={[:upper:][:lower:]}' 'r:|=*' 'l:|=* r:|=*'
 zstyle ':completion:*:*:kill:*:processes' list-colors '=(#b) #([0-9]#) ([0-9a-z-]#)*=01;34=0=01'
 
@@ -81,6 +87,7 @@ _ssh_config_hosts_only() {
   if [[ -z "$cur" ]]; then
     compadd -a hosts && return 0
   else
+    local -a matches
     matches=(${(M)hosts:#${cur}*})
     if (( ${#matches} )); then
       compadd -a matches
@@ -89,43 +96,42 @@ _ssh_config_hosts_only() {
   fi
   return 1
 }
-compdef _ssh_config_hosts_only scp-r
+if (( $+functions[scp-r] )); then
+  compdef _ssh_config_hosts_only scp-r
+fi
 
 # ---------------------------------------------------------------------------
 # Themes & Plugins
 # ---------------------------------------------------------------------------
-zsh_custom="$HOME/.zsh/custom"
-zsh_custom_p="$zsh_custom/plugins"
-
-# Prompt (fast, native, Spaceship-inspired; no zpty async worker restart)
+# Prompt (fast, native, Spaceship-inspired; no zpty async worker restart).
+# Resolve prompt.zsh next to this zshrc (following symlinks), falling back to
+# the $LN_ZSH/prompt.zsh link created by setup_zsh when zshrc was copied.
 setopt prompt_subst
-zsh_prompt="${${(%):-%x}:A:h}/prompt.zsh"
-[[ -f "$zsh_prompt" ]] && source "$zsh_prompt"
+zsh_prompt="${ZSH_PROMPT:-${${(%):-%x}:A:h}/prompt.zsh}"
+[[ -r "$zsh_prompt" ]] || zsh_prompt="$HOME/.zsh/prompt.zsh"
+[[ -r "$zsh_prompt" ]] && source "$zsh_prompt"
 unset zsh_prompt
 
-# Load selected plugins if present
+# Load selected plugins if present. Syntax highlighting must be sourced last,
+# after all widgets and key bindings.
 # - zsh-autosuggestions => Autosuggestions plugin
-# - zsh-syntax-highlighting => Syntax highlighting plugin
 # - zsh-history-substring-search => History search plugin
-for plugin in zsh-autosuggestions zsh-syntax-highlighting zsh-history-substring-search; do
-  [[ -f "$zsh_custom_p/$plugin/$plugin.zsh" ]] && source "$zsh_custom_p/$plugin/$plugin.zsh"
-done
+# - zsh-syntax-highlighting => Syntax highlighting plugin (last)
+HISTORY_SUBSTRING_SEARCH_PREFIXED=1
+HISTORY_SUBSTRING_SEARCH_ENSURE_UNIQUE=1
+
+[[ -r "$zsh_custom_p/zsh-autosuggestions/zsh-autosuggestions.zsh" ]] &&
+  source "$zsh_custom_p/zsh-autosuggestions/zsh-autosuggestions.zsh"
+[[ -r "$zsh_custom_p/zsh-history-substring-search/zsh-history-substring-search.zsh" ]] &&
+  source "$zsh_custom_p/zsh-history-substring-search/zsh-history-substring-search.zsh"
 
 # Enable fzf integration if installed
 command -v fzf &>/dev/null && source <(fzf --zsh)
 
-# Optional: Install and enable zsh-completions plugin for enhanced completion features
-# git clone https://github.com/zsh-users/zsh-completions.git $ZSH_CUSTOM/plugins/zsh-completions
-# plugins=(zsh-completions)
-
 # ---------------------------------------------------------------------------
-# History substring search (custom behavior)
+# History substring search key bindings
 # ---------------------------------------------------------------------------
-# Ensure history-search works with prefix match only (not substring)
-HISTORY_SUBSTRING_SEARCH_PREFIXED=1
-HISTORY_SUBSTRING_SEARCH_ENSURE_UNIQUE=1
-
-# Conditional key bindings — only bind if plugin loaded and terminfo available
+zmodload zsh/terminfo 2>/dev/null || true
 if [[ -n "$terminfo[kcuu1]" ]] && whence history-substring-search-up &>/dev/null; then
   bindkey -M emacs "$terminfo[kcuu1]" history-substring-search-up
   bindkey -M viins "$terminfo[kcuu1]" history-substring-search-up
@@ -154,3 +160,7 @@ bindkey '^[[1;5D' backward-word   # Ctrl + Left
 bindkey '^[[1;5C' forward-word    # Ctrl + Right
 bindkey '^[[1;3D' backward-word   # Alt + Left
 bindkey '^[[1;3C' forward-word    # Alt + Right
+
+# Syntax highlighting must be sourced last so it wraps every widget above.
+[[ -r "$zsh_custom_p/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh" ]] &&
+  source "$zsh_custom_p/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"

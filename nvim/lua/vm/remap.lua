@@ -40,7 +40,7 @@ keymap.set("n", "Q", "<nop>", { desc = "Disable Q (Ex mode)" })
 -- New tmux session with fzf search (safe check for tmux)
 keymap.set("n", "<C-f>", function()
   if vim.fn.exists("$TMUX") == 1 then
-    vim.cmd("silent !tmux neww tmux-sessionizer")
+    vim.cmd("silent !tmux neww sessionizer-tmux")
   else
     print("Not running inside tmux")
   end
@@ -71,19 +71,35 @@ keymap.set("n", "<leader>h", ":nohlsearch<CR>", { desc = "Clear search highlight
 -- Replace word in project
 local function vimgrep_replace_all()
   local current_word = vim.fn.expand("<cword>")
-  vim.cmd("vimgrep /" .. current_word .. "/ `find . -type f`")
+  if current_word == "" then
+    return
+  end
+  local files = vim.fn.systemlist({ "find", ".", "-type", "f" })
+  if #files == 0 then
+    return
+  end
+  local escaped_files = {}
+  for i, file in ipairs(files) do
+    escaped_files[i] = vim.fn.fnameescape(file)
+  end
+  local pattern = vim.fn.escape(current_word, "/\\")
+  vim.cmd("vimgrep /\\V" .. pattern .. "/j " .. table.concat(escaped_files, " "))
   vim.cmd("copen")
   local new_word = vim.fn.input("Replace with: ")
-  vim.cmd("cdo %s/" .. current_word .. "/" .. new_word .. "/gc")
+  vim.cmd("cdo %s/\\V" .. pattern .. "/" .. vim.fn.escape(new_word, "/\\&~") .. "/gc")
 end
 keymap.set("n", "<leader>rnp", vimgrep_replace_all, { silent = true, desc = "Replace word in project" })
 
 -- Replace word in current file
 local function vimgrep_replace_file()
   local current_word = vim.fn.expand("<cword>")
-  vim.cmd("vimgrep /" .. current_word .. "/ %")
+  if current_word == "" then
+    return
+  end
+  local pattern = vim.fn.escape(current_word, "/\\")
+  vim.cmd("vimgrep /\\V" .. pattern .. "/j %")
   vim.cmd("copen")
   local new_word = vim.fn.input("Replace with: ")
-  vim.cmd("cdo %s/" .. current_word .. "/" .. new_word .. "/gc")
+  vim.cmd("cdo %s/\\V" .. pattern .. "/" .. vim.fn.escape(new_word, "/\\&~") .. "/gc")
 end
 keymap.set("n", "<leader>rnf", vimgrep_replace_file, { silent = true, desc = "Replace word in file" })

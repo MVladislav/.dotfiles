@@ -4,44 +4,39 @@
 alias vm_up_apt='sudo /usr/bin/apt update && sudo /usr/bin/apt upgrade'
 alias vm_up_snap='sudo /usr/bin/snap refresh'
 alias vm_up_flatpak='/usr/bin/flatpak update && /usr/bin/flatpak uninstall --unused'
-alias vm_up_py_pip='python3 -m pip list --user -o | cut -f1 -d" " | tr " " "\n" | awk "{if(NR>=3)print}" | cut -d" " -f1 | xargs -n1 python3 -m pip install --user --no-cache-dir -U --break-system-packages'
-alias vm_up_py_pip_venv='python3 -m pip list -o | cut -f1 -d" " | tr " " "\n" | awk "{if(NR>=3)print}" | cut -d" " -f1 | xargs -n1 python3 -m pip install --no-cache-dir -U --break-system-packages'
-alias vm_up_py_pip_venv='if [ -n "$VIRTUAL_ENV" ]; then python3 -m pip list -o | cut -f1 -d" " | tr " " "\n" | awk "{if(NR>=3)print}" | cut -d" " -f1 | xargs -n1 python3 -m pip install --no-cache-dir -U --break-system-packages; else echo "Not in a virtual environment. Use vm_up_py_pip or vm_up_py_pip_root instead."; fi'
-alias vm_up_py_pip_root='sudo /usr/bin/python3 -m pip list -o | cut -f1 -d" " | tr " " "\n" | awk "{if(NR>=3)print}" | cut -d" " -f1 | sudo /usr/bin/xargs -n1 python3 -m pip install --no-cache-dir -U --break-system-packages'
+vm_up_py_pip() {
+  python3 -m pip list --user --outdated --format=freeze 2>/dev/null |
+    cut -d= -f1 |
+    xargs -r -n1 python3 -m pip install --user --no-cache-dir -U --break-system-packages
+}
+vm_up_py_pip_venv() {
+  if [[ -z "${VIRTUAL_ENV:-}" ]]; then
+    echo "Not in a virtual environment. Use vm_up_py_pip or vm_up_py_pip_root instead."
+    return 1
+  fi
+  python3 -m pip list --outdated --format=freeze 2>/dev/null |
+    cut -d= -f1 |
+    xargs -r -n1 python3 -m pip install --no-cache-dir -U --break-system-packages
+}
+vm_up_py_pip_root() {
+  sudo /usr/bin/python3 -m pip list --outdated --format=freeze 2>/dev/null |
+    cut -d= -f1 |
+    sudo /usr/bin/xargs -r -n1 /usr/bin/python3 -m pip install --no-cache-dir -U --break-system-packages
+}
+
 vm_update_clean_all() {
-  print_separator() {
-    echo -e '\n#########################################################################\n'
-  }
+  _vm_update_and_clean "apt" _vm_apt_update _vm_apt_clean
+  _vm_print_separator
 
-  # Consolidated repetitive update and cleanup logic into a single function.
-  update_and_clean() {
-    local tool="$1"
-    local update_cmd="$2"
-    local clean_cmd="$3"
+  _vm_update_and_clean "snap" _vm_snap_update _vm_snap_clean
+  _vm_print_separator
 
-    echo -e "${BPURPLE}Updating $tool...${NC}"
-    if eval "$update_cmd"; then
-      echo -e "${BPURPLE}$tool update completed.${NC}"
-    else
-      echo -e "${BRED}$tool update failed.${NC}" >&2
-    fi
+  _vm_update_and_clean "flatpak" _vm_flatpak_update _vm_flatpak_clean
+  _vm_print_separator
 
-    echo -e "${BPURPLE}Cleaning $tool...${NC}"
-    if eval "$clean_cmd"; then
-      echo -e "${BPURPLE}$tool cleanup completed.${NC}"
-    else
-      echo -e "${BRED}$tool cleanup failed.${NC}" >&2
-    fi
-  }
+  _vm_update_and_clean "flatpak [user]" _vm_flatpak_user_update _vm_flatpak_user_clean
+  _vm_print_separator
 
-  update_and_clean "apt" "sudo apt update && sudo apt full-upgrade -y" "sudo apt autoclean -y && sudo apt autoremove -y && sudo apt clean"
-  print_separator
-  update_and_clean "snap" "sudo snap refresh" "LANG=en_US.UTF-8 sudo snap list --all | awk '/disabled/ {print \$1, \$3}' | while read -r SNAPNAME REVISION; do sudo snap remove \"\$SNAPNAME\" --revision=\"\$REVISION\"; done"
-  print_separator
-  update_and_clean "flatpak" "sudo flatpak -y update" "sudo flatpak uninstall --unused && sudo rm -rfv /var/tmp/flatpak-cache-*"
-  print_separator
-  update_and_clean "flatpak [user]" "flatpak -y --user update" "flatpak --user uninstall --unused"
-  print_separator
   if command -v rustup >/dev/null 2>&1; then
     echo -e "${BPURPLE}Updating rustup...${NC}"
     if rustup update; then
@@ -49,7 +44,7 @@ vm_update_clean_all() {
     else
       echo -e "${BRED}rustup update failed.${NC}" >&2
     fi
-    print_separator
+    _vm_print_separator
   fi
 
   echo -e "You could also run additional updates:"
@@ -58,6 +53,58 @@ vm_update_clean_all() {
   echo -e "  - run ${BRED}'vm_up_py_pip_root'${NC} to update Python pip installs by root (be cautious, could potentially break things)."
 
   [ -f /var/run/reboot-required ] && echo && cat /var/run/reboot-required
+}
+
+_vm_print_separator() {
+  printf '\n%s\n\n' '#########################################################################'
+}
+
+_vm_snap_clean() {
+  LANG=en_US.UTF-8 sudo snap list --all |
+    awk '/disabled/ {print $1, $3}' |
+    while read -r SNAPNAME REVISION; do
+      sudo snap remove "$SNAPNAME" --revision="$REVISION"
+    done
+}
+
+_vm_apt_update() {
+  sudo apt update && sudo apt full-upgrade -y
+}
+_vm_apt_clean() {
+  sudo apt autoclean -y && sudo apt autoremove -y && sudo apt clean
+}
+_vm_snap_update() {
+  sudo snap refresh
+}
+_vm_flatpak_update() {
+  sudo flatpak -y update
+}
+_vm_flatpak_clean() {
+  sudo flatpak uninstall --unused && sudo rm -rfv /var/tmp/flatpak-cache-*
+}
+_vm_flatpak_user_update() {
+  flatpak -y --user update
+}
+_vm_flatpak_user_clean() {
+  flatpak --user uninstall --unused
+}
+
+_vm_update_and_clean() {
+  local tool="$1" update_fn="$2" clean_fn="$3"
+
+  echo -e "${BPURPLE}Updating $tool...${NC}"
+  if "$update_fn"; then
+    echo -e "${BPURPLE}$tool update completed.${NC}"
+  else
+    echo -e "${BRED}$tool update failed.${NC}" >&2
+  fi
+
+  echo -e "${BPURPLE}Cleaning $tool...${NC}"
+  if "$clean_fn"; then
+    echo -e "${BPURPLE}$tool cleanup completed.${NC}"
+  else
+    echo -e "${BRED}$tool cleanup failed.${NC}" >&2
+  fi
 }
 
 ### OTHER ###
@@ -250,7 +297,6 @@ vm_ii() {
 
   if [[ "$run_bios" == true || "$run_mem" == true || "$run_drive" == true ]]; then
     sudo -v || return 1
-    trap 'sudo -k' RETURN
   fi
 
   echo -e "\\n${BRED}You are logged on:$NC $(hostname -f 2>/dev/null || hostname)"

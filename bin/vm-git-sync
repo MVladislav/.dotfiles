@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-PATH=/usr/bin:/usr/local/bin:/bin:/usr/sbin:/sbin
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
 trap 'echo "vm-git-sync: ERROR: Unexpected error on line $LINENO (command: $BASH_COMMAND)." >&2' ERR
 #

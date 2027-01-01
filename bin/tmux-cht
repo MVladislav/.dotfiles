@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-PATH=/usr/bin:/usr/local/bin:~/.local/bin
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
+
+is_language() {
+  local needle="$1" item
+  for item in "${TMUX_LANGUAGES[@]}"; do
+    [[ "$item" == "$needle" ]] && return 0
+  done
+  return 1
+}
 
 main() {
   selected=$({
-    echo "${TMUX_LANGUAGES[@]}" | tr ' ' '\n'
-    echo "${TMUX_COMMANDS[@]}" | tr ' ' '\n'
+    printf '%s\n' "${TMUX_LANGUAGES[@]}"
+    printf '%s\n' "${TMUX_COMMANDS[@]}"
   } | fzf)
   if [[ -z $selected ]]; then
     exit 0
@@ -13,8 +21,8 @@ main() {
 
   read -rp "Enter Query: " query
 
-  if [[ ${TMUX_LANGUAGES[*]} =~ $selected ]]; then
-    query=$(echo "$query" | tr ' ' '+')
+  if is_language "$selected"; then
+    query=${query// /+}
     tmux neww bash -c "echo \"curl cht.sh/$selected/$query/\" & curl cht.sh/$selected/$query & while [ : ]; do sleep 1; done"
   else
     tmux neww bash -c "curl -s cht.sh/$selected~$query | less"
@@ -65,7 +73,6 @@ TMUX_COMMANDS=(
   head
   tail
   tar
-  cp
   rm
   rename
   jq

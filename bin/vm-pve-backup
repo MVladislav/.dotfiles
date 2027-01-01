@@ -15,7 +15,7 @@
 # Extend the lists with a config file (see -c / $VM_PVE_BACKUP_CONF):
 #   PVE_EXTRA_PATTERNS=( "!/etc/custom-secret.conf" )
 #   PBS_EXTRA_PATTERNS=( "/etc/other/*" )
-PATH=/usr/bin:/usr/local/bin:/bin:/usr/sbin:/sbin
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
 trap 'echo "ERROR: Unexpected error on line $LINENO (command: $BASH_COMMAND)." >&2' ERR
 trap 'echo "Interrupted. Exiting..."; exit 1' SIGINT SIGTERM

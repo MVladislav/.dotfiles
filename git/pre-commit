@@ -7,8 +7,8 @@
 # - Checks whitespace errors
 # ----------------------------------------------------------------------
 
-set -e  # exit immediately if a command exits with a non-zero status
-exec 1>&2  # redirect stdout to stderr
+set -euo pipefail
+exec 1>&2
 
 # -------------------------------
 # 1. Verify git user email
@@ -17,13 +17,13 @@ EMAIL_REGEX="^[a-z0-9!#\$%&'*+/=?^_\`{|}~-]+(\.[a-z0-9!#$%&'*+/=?^_\`{|}~-]+)*@(
 EMAIL=$(git config --global user.email || echo "")
 
 if [[ -z "$EMAIL" ]] || ! [[ "$EMAIL" =~ $EMAIL_REGEX ]]; then
-    echo "[ERROR] Invalid or missing git email: '$EMAIL'"
-    echo "Please configure a valid company email:"
-    echo '   git config --global user.email "<user>@example.local"'
-    exit 1
-else
-    echo "[INFO] Verified git email: $EMAIL"
+  echo "[ERROR] Invalid or missing git email: '$EMAIL'"
+  echo "Please configure a valid company email:"
+  echo '   git config --global user.email "<user>@example.local"'
+  exit 1
 fi
+
+echo "[INFO] Verified git email: $EMAIL"
 
 # -------------------------------
 # 2. Run pre-commit / prek framework hooks
@@ -38,47 +38,56 @@ PREK_CMD=prek
 HOOK_ARGS=(hook-impl --skip-on-missing-config --config="$PRE_COMMIT_CONFIG" --hook-type=pre-commit)
 
 # Include optional user-level hooks if the directory exists
-if [ -d "$USER_HOOK_DIR" ]; then
-    HOOK_ARGS+=(--hook-dir "$USER_HOOK_DIR")
+if [[ -d "$USER_HOOK_DIR" ]]; then
+  HOOK_ARGS+=(--hook-dir "$USER_HOOK_DIR")
 fi
 
-# Execute prek or pre-commit
+# Execute prek or pre-commit, remembering failures so the checks below still run.
+HOOK_STATUS=0
 if command -v "$PREK_CMD" >/dev/null 2>&1; then
-    echo "[INFO] Running $PREK_CMD hooks..."
-    exec "$PREK_CMD" "${HOOK_ARGS[@]}" "$@"
+  echo "[INFO] Running $PREK_CMD hooks..."
+  "$PREK_CMD" "${HOOK_ARGS[@]}" "$@" || HOOK_STATUS=$?
 elif command -v "$PRE_COMMIT_CMD" >/dev/null 2>&1; then
-    echo "[INFO] Running $PRE_COMMIT_CMD hooks..."
-    exec "$PRE_COMMIT_CMD" "${HOOK_ARGS[@]}" "$@"
+  echo "[INFO] Running $PRE_COMMIT_CMD hooks..."
+  "$PRE_COMMIT_CMD" "${HOOK_ARGS[@]}" "$@" || HOOK_STATUS=$?
 else
-    echo "[ERROR] Neither $PRE_COMMIT_CMD nor $PREK_CMD found. Did you forget to install one or activate your environment?"
-    exit 1
+  echo "[ERROR] Neither $PRE_COMMIT_CMD nor $PREK_CMD found. Did you forget to install one or activate your environment?"
+  exit 1
 fi
 
 # -------------------------------
 # 3. Non-ASCII filenames check
 # -------------------------------
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
-    against=HEAD
+  against=HEAD
 else
-    against=$(git hash-object -t tree /dev/null)
+  against=$(git hash-object -t tree /dev/null)
 fi
 
 ALLOW_NONASCII=$(git config --type=bool hooks.allownonascii || echo "false")
-if [ "$ALLOW_NONASCII" != "true" ]; then
-    NON_ASCII_COUNT=$(git diff --cached --name-only --diff-filter=A -z "$against" |
-        LC_ALL=C tr -d '[ -~]\0' | wc -c)
-    if [ "$NON_ASCII_COUNT" -ne 0 ]; then
-        cat <<EOF
+if [[ "$ALLOW_NONASCII" != "true" ]]; then
+  NON_ASCII_COUNT=$(
+    git diff --cached --name-only --diff-filter=A -z "$against" |
+      LC_ALL=C tr -d '[ -~]\0' | wc -c
+  )
+  if [[ "$NON_ASCII_COUNT" -ne 0 ]]; then
+    cat <<'EOF'
 [ERROR] Attempt to add a non-ASCII file name.
 
 This can cause problems on other platforms. To disable this check:
   git config hooks.allownonascii true
 EOF
-        exit 1
-    fi
+    exit 1
+  fi
 fi
 
 # -------------------------------
 # 4. Whitespace errors check
 # -------------------------------
-git diff-index --check --cached "$against" --
+WS_STATUS=0
+git diff-index --check --cached "$against" -- || WS_STATUS=$?
+
+if [[ $HOOK_STATUS -ne 0 ]]; then
+  exit "$HOOK_STATUS"
+fi
+exit "$WS_STATUS"

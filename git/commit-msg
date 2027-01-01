@@ -95,6 +95,10 @@ def validate_commit_message(msg: str) -> bool:
 # -------------------------------
 # Main
 # -------------------------------
+if len(sys.argv) < 2:
+    sys.stderr.write("\n❌ Missing commit message file argument.\n\n")
+    sys.exit(1)
+
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     first_line = f.readline().strip()
 
@@ -102,6 +106,10 @@ if not first_line:
     sys.stderr.write("\n❌ Commit message is empty!\n")
     sys.stderr.write(f"   See: {GUIDELINE_LINK}\n\n")
     sys.exit(1)
+
+# Allow common Git-generated messages.
+if first_line.startswith(("Merge ", "Revert \"", "fixup! ", "squash! ", "amend! ")):
+    sys.exit(0)
 
 if not validate_commit_message(first_line):
     sys.stderr.write("\n❌ Invalid commit message format!\n")

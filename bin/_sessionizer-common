@@ -22,6 +22,17 @@ sessionizer_die() {
   exit 1
 }
 
+sessionizer_require() {
+  local cmd
+  for cmd in "$@"; do
+    command -v "$cmd" >/dev/null 2>&1 || sessionizer_die "$cmd is not installed. Please install it and try again."
+  done
+}
+
+# Optional per-machine values (SESSION_WORKSPACES, ...).
+# shellcheck disable=SC1091
+[[ -r $HOME/.profile-secrets ]] && source "$HOME/.profile-secrets"
+
 # Fill SESSIONIZER_TARGET with the picked folder, 1 when nothing was picked
 sessionizer_target() {
   local -a patterns=() roots=() missing=() list=()

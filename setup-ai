@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-PATH="/usr/bin/:/usr/local/bin/:/bin:/usr/sbin/:/sbin:/snap/bin/:$HOME/.local/bin"
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
 
 # editorconfig-checker-disable
@@ -81,9 +81,7 @@ source "./setup-ai-config-llamacpp"
 
 # CONFIG :: toggle flags -------------------------------------------------------
 RUN_INSTALL_OPENCODE=0
-RUN_INSTALL_HERDR=0
-RUN_INSTALL_GH=0
-RUN_INSTALL_GH_DASH=0
+RUN_INSTALL_OPENCODE_NATIVE=0
 RUN_INSTALL_FILEBROWSER=0
 RUN_INSTALL_LLAMACPP=0
 RUN_INSTALL_LLAMACPP_VULKAN=0
@@ -93,8 +91,6 @@ RUN_INSTALL_OPENVIKING=0
 RUN_INSTALL_MAGNITUDE=0
 
 RUN_SETUP_OPENCODE=0
-RUN_SETUP_HERDR=0
-RUN_SETUP_GH_DASH=0
 RUN_SETUP_FILEBROWSER=0
 RUN_SETUP_LLAMACPP=0
 RUN_SETUP_OPENVIKING=0
@@ -104,8 +100,6 @@ RUN_UPDATE_CHECK=0
 
 # CONFIG :: paths --------------------------------------------------------------
 LN_OPENCODE="${LN_OPENCODE:-"$HOME/.config/opencode"}"
-LN_HERDR="${LN_HERDR:-"$HOME/.config/herdr/config.toml"}"
-LN_GHDASH="${LN_GHDASH:-"$HOME/.config/gh-dash/config.yml"}"
 LN_FILEBROWSER="${LN_FILEBROWSER:-"$HOME/.config/filebrowser"}"
 FILEBROWSER_ROOT="${FILEBROWSER_ROOT:-"$HOME/projects"}"
 OPENVIKING_URL="${OPENVIKING_URL:-"http://127.0.0.1:1933"}"
@@ -122,8 +116,6 @@ UNIT_MAGNITUDE="${UNIT_MAGNITUDE:-"$HOME/.config/systemd/user/$MAGNITUDE_UNIT_NA
 # HELPERS :: disable setup flags -----------------------------------------------
 disable_setups() {
   RUN_SETUP_OPENCODE=0
-  RUN_SETUP_HERDR=0
-  RUN_SETUP_GH_DASH=0
   RUN_SETUP_FILEBROWSER=0
   RUN_SETUP_LLAMACPP=0
   RUN_SETUP_OPENVIKING=0
@@ -141,10 +133,23 @@ main() {
   SUDO_CLEANUP_ENABLED=1
   sudo_drop
 
+  local -a selected=()
+  [[ $RUN_INSTALL_OPENCODE -eq 1 ]] && selected+=(opencode)
+  [[ $RUN_INSTALL_OPENCODE_NATIVE -eq 1 ]] && selected+=(opencode-native)
+  [[ $RUN_INSTALL_FILEBROWSER -eq 1 ]] && selected+=(filebrowser)
+  [[ $RUN_INSTALL_LLAMACPP -eq 1 ]] && selected+=(llamacpp)
+  [[ $RUN_INSTALL_REA -eq 1 ]] && selected+=(rea)
+  [[ $RUN_INSTALL_PLAYWRIGHT -eq 1 ]] && selected+=(playwright)
+  [[ $RUN_INSTALL_OPENVIKING -eq 1 ]] && selected+=(openviking)
+  [[ $RUN_INSTALL_MAGNITUDE -eq 1 ]] && selected+=(magnitude)
+  if [[ ${#selected[@]} -gt 0 ]]; then
+    print_notes "   📋 plan :: ${selected[*]}"
+  else
+    print_notes "   📋 plan :: (none, config/setup steps only)"
+  fi
+
   run_if "$RUN_INSTALL_OPENCODE" install_opencode
-  run_if "$RUN_INSTALL_HERDR" install_herdr
-  run_if "$RUN_INSTALL_GH" install_gh
-  run_if "$RUN_INSTALL_GH_DASH" install_gh_dash
+  run_if "$RUN_INSTALL_OPENCODE_NATIVE" install_opencode_native
   run_if "$RUN_INSTALL_FILEBROWSER" install_filebrowser
   run_if "$RUN_INSTALL_LLAMACPP" install_llamacpp
   run_if "$RUN_INSTALL_REA" install_rea
@@ -160,8 +165,6 @@ main() {
   run_if "$RUN_SETUP_OPENVIKING" setup_openviking
   run_if "$RUN_SETUP_MAGNITUDE" setup_magnitude_opencode
   run_if "$RUN_SETUP_OPENCODE" setup_opencode
-  run_if "$RUN_SETUP_HERDR" setup_herdr
-  run_if "$RUN_SETUP_GH_DASH" setup_ghdash
   run_if "$RUN_SETUP_FILEBROWSER" setup_filebrowser
 
   print_info2 "\n✅ All finished!"
@@ -202,16 +205,12 @@ usage() {
   print_info "     GITHUB_TOKEN before -soc so the generated MCP/provider entries work."
   print_info ""
   print_info "   🧩 Other tools:"
-  print_info "     $0 -ihrd -shrd                        Install herdr, then link its config"
-  print_info "     $0 -igh -ighd -sgd                    Install gh CLI + gh-dash, then link config"
   print_info "     $0 -ifb -sfb                          Install filebrowser, then write config + users"
   print_info "     $0 -ill -sll                          Install llama.cpp, then build the local model server"
   print_info ""
   print_info "   ⚙️ Install flags:"
   print_info "     -ioc       --install-opencode               Install opencode"
-  print_info "     -ihrd      --install-herdr                  Install herdr"
-  print_info "     -igh       --install-github-cli             Install GitHub CLI from releases"
-  print_info "     -ighd      --install-gh-dash                Install gh-dash (gh extension) + config"
+  print_info "     -iocn      --install-opencode-native        Install opencode-native (Rust preview) alongside opencode"
   print_info "     -ifb       --install-filebrowser            Install filebrowser (Quantum fork) from releases"
   print_info "     -ill       --install-llamacpp               Build + install llama.cpp (CPU/OpenBLAS, auto-detect CUDA/ROCm/Vulkan)"
   print_info "     -illv      --install-llamacpp-vulkan        Force a Vulkan build (otherwise auto-detect CUDA/ROCm/Vulkan)"
@@ -224,8 +223,6 @@ usage() {
   print_info "     -soc       --setup-opencode                 Configure OpenCode; optionally pair its Web UI"
   print_info "     -sov       --setup-openviking               Configure openviking"
   print_info "     -smag      --setup-magnitude-opencode       Start Magnitude, choose/download a model, stage its OpenCode provider, and choose browser access"
-  print_info "     -shrd      --setup-herdr                    Create herdr config dir"
-  print_info "     -sgd       --setup-gh-dash                  Create gh-dash config dir"
   print_info "     -sfb       --setup-filebrowser              Create filebrowser config + users (admin/readonly)"
   print_info "     -sll       --setup-llamacpp                 Pick model/quant + KV-ctx profile (loopback only), offer model download, optionally enable Llama Chat UI"
   print_info "     -ds        --disable-setups                 Skip all symlink setups"
@@ -233,7 +230,7 @@ usage() {
   print_info "   🛠️ Meta flags:"
   print_info "     -h         --help                           Show this help"
   print_info "     -d         --debug                          Enable bash debug mode (set -x)"
-  print_info "     -upc       --update-check                   Check tools for newer versions"
+  print_info "     -upc       --update-check                   Check versions; interactively select pins to write to setup-versions.conf"
 }
 
 # CLI :: parse args ------------------------------------------------------------
@@ -249,14 +246,8 @@ parse_args() {
     -ioc | --install-opencode)
       RUN_INSTALL_OPENCODE=1
       ;;
-    -ihrd | --install-herdr)
-      RUN_INSTALL_HERDR=1
-      ;;
-    -igh | --install-github-cli)
-      RUN_INSTALL_GH=1
-      ;;
-    -ighd | --install-gh-dash)
-      RUN_INSTALL_GH_DASH=1
+    -iocn | --install-opencode-native)
+      RUN_INSTALL_OPENCODE_NATIVE=1
       ;;
     -ifb | --install-filebrowser)
       RUN_INSTALL_FILEBROWSER=1
@@ -289,12 +280,6 @@ parse_args() {
     -smag | --setup-magnitude-opencode)
       RUN_SETUP_MAGNITUDE=1
       ;;
-    -shrd | --setup-herdr)
-      RUN_SETUP_HERDR=1
-      ;;
-    -sgd | --setup-gh-dash)
-      RUN_SETUP_GH_DASH=1
-      ;;
     -sfb | --setup-filebrowser)
       RUN_SETUP_FILEBROWSER=1
       ;;
@@ -322,9 +307,8 @@ parse_args() {
 
 # ******************************************************************************
 
-print_info2 "▶️ Starting script $0 ..."
-
 parse_args "$@"
 
+print_info2 "▶️ Starting script $0 ..."
 main
 exit 0

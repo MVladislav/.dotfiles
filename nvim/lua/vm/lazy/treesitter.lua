@@ -1,3 +1,29 @@
+local parsers = {
+  "bash",
+  "css",
+  "dockerfile",
+  "git_config",
+  "gitattributes",
+  "gitignore",
+  "html",
+  "java",
+  "javascript",
+  "jsdoc",
+  "json",
+  "lua",
+  "markdown",
+  "python",
+  "query",
+  "rust",
+  "templ",
+  "toml",
+  "typescript",
+  "vim",
+  "vimdoc",
+  "yaml",
+  "zig",
+}
+
 return {
   {
     "nvim-treesitter/nvim-treesitter",
@@ -5,47 +31,28 @@ return {
     build = ":TSUpdate",
     lazy = false,
     config = function()
-      local parsers = {
-        "bash",
-        "css",
-        "dockerfile",
-        "git_config",
-        "gitattributes",
-        "gitignore",
-        "html",
-        "java",
-        "javascript",
-        "jsdoc",
-        "json",
-        "lua",
-        "markdown",
-        "python",
-        "query",
-        "rust",
-        "templ",
-        "toml",
-        "typescript",
-        "vim",
-        "vimdoc",
-        "yaml",
-        "zig",
-      }
-      require("nvim-treesitter.config").setup({
-        ensure_installed = parsers,
-        sync_install = false,
-        auto_install = true,
-        indent = { enable = true },
+      require("nvim-treesitter").setup({})
 
-        highlight = {
-          enable = true,
-          additional_vim_regex_highlighting = { "markdown" },
-        },
-      })
+      if vim.fn.executable("tree-sitter") == 1 then
+        pcall(require("nvim-treesitter").install, parsers)
+      else
+        vim.notify_once(
+          "nvim-treesitter: 'tree-sitter' CLI not found; parsers cannot be installed",
+          vim.log.levels.WARN
+        )
+      end
 
-      vim.api.nvim_create_autocmd('FileType', {
-        pattern = 'templ',
-        callback = function()
-          vim.treesitter.start()
+      local group = vim.api.nvim_create_augroup("vm_treesitter", { clear = true })
+      vim.api.nvim_create_autocmd("FileType", {
+        group = group,
+        callback = function(args)
+          local started = vim.treesitter.highlighter.active[args.buf] ~= nil
+          if not started then
+            started = pcall(vim.treesitter.start, args.buf)
+          end
+          if started then
+            vim.bo[args.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+          end
         end,
       })
 
@@ -57,27 +64,18 @@ return {
       vim.opt.foldlevelstart = 4
       vim.opt.foldnestmax = 4
 
-      -- Function to set fold level and fold blocks
-      local function FoldToLevel(level)
-        -- Close all folds first (zM), then set the fold level
-        vim.cmd("normal! zM") -- Close all folds
-        vim.opt.foldlevel = level
-        -- Open folds up to the specific level (e.g., z1, z2, etc.)
+      local function fold_to_level(level)
+        vim.cmd("normal! zM")
+        vim.wo.foldlevel = level
         vim.cmd("normal! z" .. level)
       end
 
-      -- Map ALT+k ALT+0 to fold unfold
-      vim.keymap.set("n", "<A-k><A-0>", function() vim.cmd("normal! zR") end)
-      -- Map ALT+k ALT+1 to fold depth 1
-      vim.keymap.set("n", "<A-k><A-1>", function() FoldToLevel(0) end)
-      -- Map ALT+k ALT+2 to fold depth 2
-      vim.keymap.set("n", "<A-k><A-2>", function() FoldToLevel(1) end)
-      -- Map ALT+k ALT+3 to fold depth 3
-      vim.keymap.set("n", "<A-k><A-3>", function() FoldToLevel(2) end)
-      -- Map ALT+k ALT+4 to fold depth 4
-      vim.keymap.set("n", "<A-k><A-4>", function() FoldToLevel(4) end)
-      -- Map ALT+k ALT+5 to fold depth 5
-      vim.keymap.set("n", "<A-k><A-5>", function() FoldToLevel(5) end)
+      vim.keymap.set("n", "<A-k><A-0>", function() vim.cmd("normal! zR") end, { desc = "Open all folds" })
+      vim.keymap.set("n", "<A-k><A-1>", function() fold_to_level(1) end, { desc = "Fold depth 1" })
+      vim.keymap.set("n", "<A-k><A-2>", function() fold_to_level(2) end, { desc = "Fold depth 2" })
+      vim.keymap.set("n", "<A-k><A-3>", function() fold_to_level(3) end, { desc = "Fold depth 3" })
+      vim.keymap.set("n", "<A-k><A-4>", function() fold_to_level(4) end, { desc = "Fold depth 4" })
+      vim.keymap.set("n", "<A-k><A-5>", function() fold_to_level(5) end, { desc = "Fold depth 5" })
     end,
   },
 }

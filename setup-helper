@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-PATH="/usr/bin/:/usr/local/bin/:/bin:/usr/sbin/:/sbin:/snap/bin/:$HOME/.local/bin"
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
 # Installers register temporary paths/dependencies for cleanup on failure or exit.
 trap 'setup_error_cleanup "$?" "$BASH_COMMAND" "$LINENO"' ERR
@@ -16,6 +16,15 @@ if command -v sudo &>/dev/null; then
 fi
 
 # ******************************************************************************
+
+# HELPERS :: optional progress/spinner tools -----------------------------------
+if [[ -f "${BASH_SOURCE[0]%/*}/setup-tools" ]]; then
+  # shellcheck disable=SC1091
+  source "${BASH_SOURCE[0]%/*}/setup-tools"
+elif [[ -f "./setup-tools" ]]; then
+  # shellcheck disable=SC1091
+  source "./setup-tools"
+fi
 
 # COLOR ------------------------------------------------------------------------
 # https://stackoverflow.com/questions/5947742/how-to-change-the-output-color-of-echo-in-linux)
@@ -138,10 +147,21 @@ cpu_has_flag() {
   [[ -r /proc/cpuinfo ]] && grep -qw "$flag" /proc/cpuinfo
 }
 
+# HELPERS :: sudo --------------------------------------------------------------
+# Run a command with sudo when available, requesting credentials at the point
+# of use (never primed globally). sudo_drop clears the cached credential.
+sudo_run() {
+  if [[ $IS_SUDO_INSTALL -eq 1 ]]; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
 # HELPERS :: apt update --------------------------------------------------------
 apt_update() {
-  if ! run_quiet_hint "   ⏳ refreshing package lists (sudo may ask for your password)..." \
-    $RUN_WITH_SUDO "${APT_ENV[@]}" apt-get update -qqq; then
+  if ! run_quiet_hint "⏳ refreshing package lists (sudo may ask for your password)..." \
+    sudo_run "${APT_ENV[@]}" apt-get update -qqq; then
     print_error "❌ Failed to update package list"
     return 1
   fi
@@ -156,7 +176,7 @@ apt_install() {
   shift
   (($# > 0)) || return 0
 
-  if ! run_quiet_hint "$hint" $RUN_WITH_SUDO "${APT_ENV[@]}" apt-get install -y "$@"; then
+  if ! run_quiet_hint "$hint" sudo_run "${APT_ENV[@]}" apt-get install -y -qqq -o=Dpkg::Use-Pty=0 "$@"; then
     print_error "❌ Failed to install packages: $*"
     return 1
   fi
@@ -170,12 +190,12 @@ apt_remove() {
   shift
   (($# > 0)) || return 0
 
-  if ! run_quiet_hint "$hint" $RUN_WITH_SUDO "${APT_ENV[@]}" apt-get remove -y "$@"; then
+  if ! run_quiet_hint "$hint" sudo_run "${APT_ENV[@]}" apt-get remove -y -qqq -o=Dpkg::Use-Pty=0 "$@"; then
     print_error "❌ Failed to remove packages: $*"
     return 1
   fi
-  run_quiet $RUN_WITH_SUDO "${APT_ENV[@]}" apt-get -y autoremove -qqq || true
-  run_quiet $RUN_WITH_SUDO "${APT_ENV[@]}" apt-get -y autoclean -qqq || true
+  run_quiet sudo_run "${APT_ENV[@]}" apt-get -y autoremove -qqq -o=Dpkg::Use-Pty=0 || true
+  run_quiet sudo_run "${APT_ENV[@]}" apt-get -y autoclean -qqq -o=Dpkg::Use-Pty=0 || true
 }
 
 # HELPERS :: snap install -------------------------------------------------------
@@ -190,7 +210,7 @@ snap_install() {
     print_notes "   💡 snap '$name' already installed, skipping"
     return 0
   fi
-  if ! run_quiet $RUN_WITH_SUDO snap install "$name" "$@"; then
+  if ! run_quiet sudo_run snap install "$name" "$@"; then
     print_error "❌ Failed to install snap: $name"
     return 1
   fi
@@ -303,7 +323,7 @@ install_dependencies_needs() {
     print_notes "   📥 Packages to remove afterward: [${packages_to_remove[*]}]"
 
   apt_update || return 1
-  if ! apt_install "   ⏳ installing build dependencies, this can take a minute..." "${packages_to_install[@]}"; then
+  if ! apt_install "⏳ installing build dependencies, this can take a minute..." "${packages_to_install[@]}"; then
     print_notes "   ⚠️ apt install failed; skipping automatic build-dependency removal because the package transaction may be incomplete."
     return 1
   fi
@@ -313,14 +333,11 @@ install_dependencies_needs() {
 }
 
 install_dependencies_needs_rm() {
-  if [[ ${#DEPS_PACKAGES_TO_REMOVE[@]} -eq 0 ]]; then
-    print_notes "   📥 No packages to remove."
-    return 0
-  fi
+  [[ ${#DEPS_PACKAGES_TO_REMOVE[@]} -gt 0 ]] || return 0
 
   print_notes "   📥 Removing build dependencies: [${DEPS_PACKAGES_TO_REMOVE[*]}]..."
   DEPS_REMOVAL_ATTEMPTED=1
-  apt_remove "   ⏳ removing packages (sudo may ask for your password)..." "${DEPS_PACKAGES_TO_REMOVE[@]}" || return 1
+  apt_remove "⏳ removing packages (sudo may ask for your password)..." "${DEPS_PACKAGES_TO_REMOVE[@]}" || return 1
 
   sudo_drop
   print_notes "   📥 Packages removed: [${DEPS_PACKAGES_TO_REMOVE[*]}]"
@@ -367,6 +384,7 @@ cleanup_install_state() {
 # HELPERS :: clean temporary install state after an unhandled error ------------
 setup_error_cleanup() {
   local status="$1" failed_command="$2" failed_line="$3"
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
   trap - ERR EXIT
   cleanup_install_state
   print_error "ERROR: Unexpected error on line $failed_line (command: $failed_command)."
@@ -376,7 +394,25 @@ setup_error_cleanup() {
 # Also clean temporary state on Ctrl+C or other normal exit paths.
 setup_exit_cleanup() {
   trap - EXIT
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
   cleanup_install_state
+}
+
+# PY :: ensure a user venv exists ---------------------------------------------
+ensure_dev_venv() {
+  local venv_python="$HOME/.venv/bin/python"
+
+  if [[ ! -x "$venv_python" ]]; then
+    require_cmds python3 || return 1
+    run_quiet_hint "⏳ creating $HOME/.venv..." python3 -m venv --upgrade-deps "$HOME/.venv" || return 1
+  elif ! "$venv_python" -m pip --version >/dev/null 2>&1; then
+    run_quiet_hint "⏳ adding pip to $HOME/.venv..." "$venv_python" -m ensurepip --upgrade || return 1
+  fi
+
+  if [[ ! -x "$venv_python" ]] || ! "$venv_python" -m pip --version >/dev/null 2>&1; then
+    print_error "   ❌ Python venv at $HOME/.venv is not usable."
+    return 1
+  fi
 }
 
 # PY :: install a PyPI package into the user prefix ----------------------------
@@ -394,14 +430,13 @@ install_python_package() {
   fi
 
   if command -v uv >/dev/null 2>&1; then
-    print_notes "   📦 installing $package with 'uv tool'..."
-    uv tool install --upgrade "$package" || {
+    run_quiet_hint "⏳ installing $package with 'uv tool'..." uv tool install --upgrade "$package" || {
       print_error "❌ PY :: 'uv tool install $package' failed."
       return 1
     }
   elif command -v pip3 >/dev/null 2>&1; then
-    print_notes "   📦 installing $package with pip..."
-    python3 -m pip install --user --break-system-packages --upgrade "$package" || {
+    run_quiet_hint "⏳ installing $package with pip..." \
+      python3 -m pip install --user --break-system-packages --upgrade "$package" || {
       print_error "❌ PY :: 'pip install $package' failed."
       return 1
     }
@@ -444,12 +479,6 @@ download_github_binary() {
     return 1
   fi
 
-  if [[ -n "$release_tag" ]]; then
-    print_info2 "🚀 BINARY :: Fetching '$repo_path' release '$release_tag'..."
-  else
-    print_info2 "🚀 BINARY :: Fetching latest release for '$repo_path'..."
-  fi
-
   # Get the asset URL matching regex
   local api_url="https://api.github.com/repos/$repo_path/releases/latest"
   local release_label="latest release"
@@ -459,7 +488,7 @@ download_github_binary() {
   fi
   local release_json
   release_json=$(github_api "$api_url") || {
-    print_error "   ❌ Failed to fetch GitHub-api '$api_url'."
+    print_error "❌ GitHub API request failed for '$repo_path'."
     return 1
   }
 
@@ -467,7 +496,7 @@ download_github_binary() {
   if ! echo "$release_json" | jq -e 'type == "object" and has("assets")' >/dev/null 2>&1; then
     local api_error
     api_error=$(echo "$release_json" | jq -r '.message // "unknown error"' 2>/dev/null)
-    print_error "   ❌ GitHub API error for '$repo_path': $api_error"
+    print_error "❌ GitHub API error for '$repo_path': $api_error"
     return 1
   fi
 
@@ -477,33 +506,44 @@ download_github_binary() {
   ' 2>/dev/null | head -n 1)
 
   if [[ -z "$asset_url" || "$asset_url" == "null" ]]; then
-    print_error "   ❌ No asset matching regex '$binary_regex' found in $release_label."
+    print_error "❌ No asset matching regex '$binary_regex' found in $release_label."
     return 1
   fi
 
-  print_info2 "   🔍 Found asset '$asset_url'"
-
-  # Create temp dir and download asset
-  local tmp_dir
+  # Download into a tracked temp dir; clean it up on every exit path.
+  local tmp_dir file_name
   tmp_dir=$(mktemp -d)
   track_install_path "$tmp_dir"
-  local file_name="${asset_url##*/}"
+  file_name="${asset_url##*/}"
 
-  print_info2 "   ⬇️ Downloading to '$tmp_dir' dir..."
-  curl -sL "$asset_url" -o "$tmp_dir/$file_name"
+  if ! run_quiet_hint "⏳ downloading $repo_path $release_label..." \
+    curl -fsSL "$asset_url" -o "$tmp_dir/$file_name"; then
+    rm -rf "$tmp_dir"
+    untrack_install_path "$tmp_dir"
+    print_error "❌ Download failed: $asset_url"
+    return 1
+  fi
 
   mkdir -p "$out_dir"
 
   # Handle archive or direct binary
-  local bin_path=
   if [[ "$file_name" == *.tar.gz || "$file_name" == *.tgz ]]; then
-    print_info2 "   ⚙️ Extracting 'tar.gz'..."
-    tar -xzf "$tmp_dir/$file_name" -C "$tmp_dir"
+    if ! run_quiet tar -xzf "$tmp_dir/$file_name" -C "$tmp_dir"; then
+      rm -rf "$tmp_dir"
+      untrack_install_path "$tmp_dir"
+      print_error "❌ Could not extract $file_name."
+      return 1
+    fi
   elif [[ "$file_name" == *.zip ]]; then
-    print_info2 "   ⚙️ Extracting 'zip'..."
-    unzip -q "$tmp_dir/$file_name" -d "$tmp_dir"
+    if ! run_quiet unzip -q "$tmp_dir/$file_name" -d "$tmp_dir"; then
+      rm -rf "$tmp_dir"
+      untrack_install_path "$tmp_dir"
+      print_error "❌ Could not extract $file_name."
+      return 1
+    fi
   fi
   # Search for actual binary using `file` command
+  local bin_path=
   bin_path=$(find "$tmp_dir" -type f | while read -r f; do
     if grep -qE 'ELF|Mach-O|PE32' < <(file "$f"); then
       echo "$f"
@@ -512,25 +552,72 @@ download_github_binary() {
   done)
 
   if [[ -z "$bin_path" ]]; then
-    print_error "   ❌ No binary file detected in asset."
+    rm -rf "$tmp_dir"
+    untrack_install_path "$tmp_dir"
+    print_error "❌ No binary file detected in asset."
     return 1
   fi
 
   local bin_name
   bin_name=$(basename "$bin_path")
 
-  print_info2 "   📌 Installing '$bin_name' to '$out_dir'..."
-  mv "$bin_path" "$out_dir/$bin_name"
-  chmod 755 "$out_dir/$bin_name"
-
-  # Cleanup
+  install -Dm755 "$bin_path" "$out_dir/$bin_name"
   rm -rf "$tmp_dir"
   untrack_install_path "$tmp_dir"
-
-  print_info2 "🚀 BINARY :: '$repo_path : $bin_name' installed!"
+  print_notes "   📌 installed $repo_path :: $bin_name -> $out_dir"
 }
 
 # ******************************************************************************
+
+# UPDATE :: record/apply version pins ------------------------------------------
+UPC_AVAILABLE_KEYS=()
+UPC_AVAILABLE_VALUES=()
+UPC_AVAILABLE_LABELS=()
+
+record_available_update() {
+  local key="$1" value="$2" label="$3"
+  [[ -n "$key" && -n "$value" ]] || return 0
+  UPC_AVAILABLE_KEYS+=("$key")
+  UPC_AVAILABLE_VALUES+=("$value")
+  UPC_AVAILABLE_LABELS+=("$label")
+}
+
+update_version_pin() {
+  local file="$1" key="$2" value="$3"
+  [[ -f "$file" ]] || { print_error "❌ Version file not found: $file"; return 1; }
+  if grep -q "^${key}=" "$file"; then
+    sed -i "s|^${key}=.*$|${key}=${value}|" "$file"
+  else
+    printf '%s=%s\n' "$key" "$value" >>"$file"
+  fi
+}
+
+apply_recorded_updates() {
+  local file="$1"
+  local i selected rc=0 key value label
+  local -a items=()
+  ((${#UPC_AVAILABLE_KEYS[@]} > 0)) || { print_notes "   ✅ No version pin updates to apply."; return 0; }
+  if [[ ! -t 0 ]] || ! command -v fzf >/dev/null 2>&1; then
+    print_notes "   💡 Re-run in an interactive terminal to select versions to write into $file."
+    return 0
+  fi
+  for i in "${!UPC_AVAILABLE_KEYS[@]}"; do
+    items+=("${UPC_AVAILABLE_KEYS[$i]}|${UPC_AVAILABLE_VALUES[$i]}|${UPC_AVAILABLE_LABELS[$i]}")
+  done
+  selected=$(printf '%s\n' "${items[@]}" | fzf --multi --sync --height=~40% --border \
+    --header "Select version pins to update in $file (Tab=select, Enter=apply, Esc=skip)" \
+    --prompt "update> " --with-nth=1,2,3 --delimiter='|') || rc=$?
+  if [[ $rc -eq 130 || -z "$selected" ]]; then
+    print_notes "   ⏭️  No version pins updated."
+    return 0
+  fi
+  while IFS='|' read -r key value label; do
+    [[ -n "$key" && -n "$value" ]] || continue
+    update_version_pin "$file" "$key" "$value"
+    print_notes "   ✍️  updated ${key}=${value} (${label})"
+  done <<< "$selected"
+  print_notes "   ✅ Version pins updated in $file"
+}
 
 # SERVICE :: check if new version available ------------------------------------
 check_for_newer_tag() {
@@ -543,6 +630,7 @@ check_for_newer_tag() {
   # only releasing v1.18.x - so comparing against the wrong one reports a
   # version the install path never actually provides.
   local latest_from="${4:-tags}"
+  local version_key="${5:-}"
 
   require_cmds curl jq || return 1
 
@@ -628,8 +716,14 @@ check_for_newer_tag() {
 
   # Compare and report
   if [[ $current_tag != "$latest_tag" ]]; then
+    local record_value="$latest_tag"
+    case "$version_key" in
+      VERSION_MAGNITUDE) record_value="${latest_tag##*@}" ;;
+      VERSION_ZIG_V) record_value="${latest_tag#v}" ;;
+    esac
     print_notes "   ⬆️  ${repo_name} :: ${latest_tag} available (current: ${current_tag})"
     print_notes "      https://github.com/${repo_name}/releases/tag/${latest_tag}"
+    record_available_update "$version_key" "$record_value" "$repo_name"
   else
     print_notes "   ✅ ${repo_name} :: ${current_tag} (latest)"
   fi
@@ -644,10 +738,11 @@ version_ge() {
 # HELPERS :: check npm package version ------------------------------------------
 # npm packages are not tagged on GitHub the same way as release binaries, so
 # read the published version from the registry instead.
-# Args: <package> <current version>
+# Args: <package> <current version> [version_key]
 check_for_newer_npm() {
   local package="$1"
   local current_version="$2"
+  local version_key="${3:-}"
 
   require_cmds curl jq || return 1
 
@@ -671,6 +766,7 @@ check_for_newer_npm() {
   if [[ "$current_version" != "$latest_version" ]]; then
     print_notes "   ⬆️  ${package} :: ${latest_version} available (current: ${current_version})"
     print_notes "      https://www.npmjs.com/package/${package}/v/${latest_version}"
+    record_available_update "$version_key" "$latest_version" "$package"
   else
     print_notes "   ✅ ${package} :: ${current_version} (latest)"
   fi
@@ -725,6 +821,18 @@ report_pinned_version() {
 # ******************************************************************************
 
 # HELPERS :: create symlink ----------------------------------------------------
+backup_path() {
+  local path="$1" backup suffix=1
+  [[ -e "$path" || -L "$path" ]] || return 0
+  backup="${path}.backup.$(date +%Y%m%d-%H%M%S)"
+  while [[ -e "$backup" || -L "$backup" ]]; do
+    backup="${path}.backup.$(date +%Y%m%d-%H%M%S).${suffix}"
+    suffix=$((suffix + 1))
+  done
+  print_notes "   💾 backing up existing $path -> $backup"
+  mv -- "$path" "$backup"
+}
+
 create_symlink() {
   local target="$1" link_name="$2"
   [[ -n "$link_name" && "$link_name" != "/" && "$link_name" != "." && "$link_name" != ".." ]] || {
@@ -732,12 +840,12 @@ create_symlink() {
     return 1
   }
   mkdir -p "$(dirname "$link_name")"
-  if [[ -d "$link_name" && ! -L "$link_name" ]]; then
-    rm -rf -- "$link_name"
-  else
+  if [[ -L "$link_name" ]]; then
     rm -f -- "$link_name"
+  elif [[ -e "$link_name" ]]; then
+    backup_path "$link_name" || return 1
   fi
-  ln -sf "$target" "$link_name"
+  ln -sf -- "$target" "$link_name"
 }
 
 # HELPERS :: link a repo path and report it ------------------------------------
@@ -745,7 +853,7 @@ create_symlink() {
 # shown relative to the repository root. Args: <label> <src> <dst>
 link_config() {
   local label="$1" src="$2" dest="$3"
-  print_info2 "🔗 $label :: linking ${src#"$PWD"/} -> $dest"
+  print_notes "   🔗 $label :: linking ${src#"$PWD"/} -> $dest"
   create_symlink "$src" "$dest"
 }
 
@@ -753,8 +861,16 @@ link_config() {
 copy_config() {
   local src="$1" dest="$2"
   mkdir -p "$(dirname "$dest")"
-  rm -f "$dest"
-  cp -f "$src" "$dest"
+  if [[ -L "$dest" ]]; then
+    rm -f -- "$dest"
+  elif [[ -e "$dest" ]]; then
+    if [[ -f "$dest" && -f "$src" ]] && cmp -s -- "$src" "$dest"; then
+      print_notes "   ✅ $dest already up to date"
+      return 0
+    fi
+    backup_path "$dest" || return 1
+  fi
+  cp -f -- "$src" "$dest"
 }
 
 # HELPERS :: dispatch when flag is set -----------------------------------------
@@ -807,12 +923,13 @@ persist_env_setting() {
 }
 
 # HELPERS :: clone at pinned version -------------------------------------------
-# Clone <repo> into <dir> and, when building from a release, check out <version>.
+# Clone <repo> into <dir> and check out <version> when provided. This applies to
+# both release and source builds so setup-versions.conf pins both paths.
 clone_repo() {
   local repo="$1" dir="$2" version="${3:-}"
-  rm -rf "$dir" 1>/dev/null
+  rm -rf -- "$dir" 1>/dev/null
   git clone -q "$repo" "$dir"
-  if [[ $INSTALL_SOURCE_FROM == 'release' && -n "$version" ]]; then
+  if [[ -n "$version" ]]; then
     git -C "$dir" checkout -q "$version"
   fi
 }
@@ -839,22 +956,26 @@ install_udev_rules() {
   ((${#current[@]})) && trigger_sets+=("${current[*]}")
 
   [[ -f "$src" ]] || { print_notes "   ⚠️ udev rules source not found: $src"; return 0; }
-  if [[ -n "$RUN_WITH_SUDO" ]] && sudo -n true 2>/dev/null; then
+  if [[ -n "$RUN_WITH_SUDO" ]]; then
     print_notes "   📌 installing udev rules -> $dst (sudo)"
-    $RUN_WITH_SUDO install -Dm644 "$src" "$dst"
+    if ! run_quiet_hint "⏳ installing udev rules (sudo may ask for your password)..." \
+      sudo_run install -Dm644 "$src" "$dst"; then
+      print_error "❌ Failed to install udev rules -> $dst"
+      return 1
+    fi
     if command -v udevadm >/dev/null 2>&1; then
-      $RUN_WITH_SUDO udevadm control --reload-rules
+      run_quiet sudo_run udevadm control --reload-rules || true
       for trigger in "${trigger_sets[@]}"; do
         # trigger holds a pre-validated flag group; splitting it is intended.
         # shellcheck disable=SC2086
-        $RUN_WITH_SUDO udevadm trigger $trigger || true
+        run_quiet sudo_run udevadm trigger $trigger || true
       done
-      $RUN_WITH_SUDO udevadm settle || true
+      run_quiet sudo_run udevadm settle || true
     fi
+    sudo_drop
     print_notes "   ✅ udev rules installed ($dst)"
   else
-    print_notes "   ⚠️ sudo not usable non-interactively; skipping udev rules."
-    print_notes "   💡 root must install them manually:"
+    print_notes "   ⚠️ udev rules need root; install them manually:"
     print_notes "      sudo install -Dm644 '$src' '$dst'"
     if ((${#trigger_sets[@]} > 0)); then
       print_notes "      sudo udevadm control --reload-rules"

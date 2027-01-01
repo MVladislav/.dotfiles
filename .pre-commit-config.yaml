@@ -81,15 +81,33 @@ repos:
     hooks:
       - id: editorconfig-checker
 
-  # ShellCheck for shell script linting
+  # ShellCheck for shell script linting (Bash only; zsh uses its own check)
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.12.0.1
     hooks:
       - id: shellcheck
+        exclude: ^zsh/
 
   - repo: https://github.com/scop/pre-commit-shfmt
     rev: v3.14.1-1
     hooks:
       - id: shfmt
         args: ["-i", "2", "-ci"]
-        exclude: \.zsh$
+        exclude: ^zsh/|\.zsh$
+
+  # Zsh syntax and prompt smoke check
+  - repo: local
+    hooks:
+      - id: zsh-check
+        name: zsh syntax + prompt smoke check
+        entry: zsh -f tests/check.zsh
+        language: system
+        pass_filenames: false
+        files: ^(zsh/(zshrc|prompt\.zsh)|tests/check\.zsh)$
+
+      - id: repo-tests
+        name: repository shell tests
+        entry: bash tests/run.sh
+        language: system
+        pass_filenames: false
+        files: ^(setup.*|profiles/|bin/|git/|tests/run\.sh$)

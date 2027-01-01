@@ -93,6 +93,7 @@ vm_ansible_play() {
   limit=$(printf '%s\n' "${sel[@]}" | paste -sd, -)
   [[ -n "$limit" ]] || { echo "⏭️  nothing selected"; return 1; }
 
+  local pb_list
   pb_list=$(find playbooks -maxdepth 1 -type f -name 'playbook-*.yml' \
     ! -name 'playbook-s-*.yml' \
     -printf '%f\n' 2>/dev/null | sort)

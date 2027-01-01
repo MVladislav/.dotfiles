@@ -1,127 +1,267 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
 # Optional terminal progress helpers. Source this file; it has no entry point.
-
-NC='\033[0m'         # No Color
-BRED='\033[1;31m'    # Red
-BPURPLE='\033[1;35m' # Purple
-BCyan='\033[1;36m'   # Cyan
-BGreen='\033[1;32m'  # Green
-
-# USAGE: progress
-#  - start_term
-#  - progress_bar "<COUNT>" "<SIZE>"
-#  - progress_bar "<SIZE>" "<SIZE>"
+# Safe to source alongside setup-helper (does not override existing traps/colors).
 #
-# USAGE: spinner
-#  - start_term
-#  - spinner
+# One-line usage:
+#   start_term                        # optional: reserve bottom status line
+#   progress_bar "$current" "$total" ["label"]
+#   spinner_start "label"; ...; spinner_stop
+#   run_with_spinner "label" cmd ...
 
+if [[ -n "${_VM_SETUP_TOOLS_LOADED:-}" ]]; then
+  return 0
+fi
+_VM_SETUP_TOOLS_LOADED=1
+
+# Colors (only set if not already defined by setup-helper).
+NC="${NC:-\033[0m}"
+BRED="${BRED:-\033[1;31m}"
+BPURPLE="${BPURPLE:-\033[1;35m}"
+BYELLOW="${BYELLOW:-\033[1;33m}"
+BCYAN="${BCYAN:-\033[1;36m}"
+BGREEN="${BGREEN:-\033[1;32m}"
+
+_VM_TERM_ACTIVE=0
+_VM_SPINNER_PID=""
+_VM_SPINNER_ACTIVE=0
+_VM_OLD_TRAP_EXIT=""
+_VM_OLD_TRAP_INT=""
+_VM_OLD_TRAP_TERM=""
+_VM_OLD_TRAP_WINCH=""
+_VM_OLD_TRAP_EXIT_RAW=""
+_VM_OLD_TRAP_INT_RAW=""
+_VM_OLD_TRAP_TERM_RAW=""
+_VM_OLD_TRAP_WINCH_RAW=""
+
+# Initialize a fixed bottom status line (cursor preserved, scroll region set).
+# Safe to call once; no-op on non-TTY.
 start_term() {
-  trap deinit_term exit
-  trap init_term winch
-  init_term
+  _vm_has_tty || return 0
+  [[ $_VM_TERM_ACTIVE -eq 1 ]] && return 0
+  _VM_TERM_ACTIVE=1
+
+  _VM_OLD_TRAP_EXIT_RAW=$(_vm_trap_raw EXIT)
+  _VM_OLD_TRAP_INT_RAW=$(_vm_trap_raw INT)
+  _VM_OLD_TRAP_TERM_RAW=$(_vm_trap_raw TERM)
+  _VM_OLD_TRAP_WINCH_RAW=$(_vm_trap_raw WINCH)
+  _VM_OLD_TRAP_EXIT=$(_vm_trap_command EXIT "$_VM_OLD_TRAP_EXIT_RAW")
+  _VM_OLD_TRAP_INT=$(_vm_trap_command INT "$_VM_OLD_TRAP_INT_RAW")
+  _VM_OLD_TRAP_TERM=$(_vm_trap_command TERM "$_VM_OLD_TRAP_TERM_RAW")
+  _VM_OLD_TRAP_WINCH=$(_vm_trap_command WINCH "$_VM_OLD_TRAP_WINCH_RAW")
+
+  _vm_chain_trap EXIT "deinit_term" "$_VM_OLD_TRAP_EXIT"
+  _vm_chain_trap INT "deinit_term; exit 130" "$_VM_OLD_TRAP_INT"
+  _vm_chain_trap TERM "deinit_term; exit 143" "$_VM_OLD_TRAP_TERM"
+  _vm_chain_trap WINCH "_vm_term_resize" "$_VM_OLD_TRAP_WINCH"
+
+  _vm_term_init
 }
-init_term() {
-  shopt -s globstar nullglob checkwinsize
-  (:) # ensure checkwinsize is triggred and set
-  printf '\n'
-  printf '\e7'                          # save cursor position
-  printf '\e[%d;%dr' 0 "$((LINES - 1))" # define scrollable region
-  printf '\e8'                          # restores the cursor to the last saved position
-  printf '\e[1A'                        # moves cursor up 1 lines
-}
+
+# Restore terminal state and any traps replaced by start_term.
 deinit_term() {
-  printf '\e7'                  # save cursor position
-  printf '\e[%d;%dr' 0 "$LINES" # reset scrollable region
-  printf '\e[%d;%dH' "$LINES" 0 # move cursor to bottom
-  printf '\e[0K'                # erase from cursor to end of line
-  printf '\e8'                  # restores the cursor to the last saved position
+  [[ $_VM_TERM_ACTIVE -eq 1 ]] || return 0
+  if [[ $_VM_SPINNER_ACTIVE -eq 1 ]]; then
+    spinner_stop
+  fi
+  if _vm_has_tty; then
+    local lines
+    lines=$(_vm_term_lines)
+    printf '\0337' 2>/dev/null || true
+    printf '\033[%d;%dr' 0 "$lines" 2>/dev/null || true
+    printf '\033[%d;%dH' "$lines" 0 2>/dev/null || true
+    printf '\033[0K' 2>/dev/null || true
+    printf '\0338' 2>/dev/null || true
+  fi
+  _VM_TERM_ACTIVE=0
+  _vm_restore_trap EXIT "$_VM_OLD_TRAP_EXIT_RAW"
+  _vm_restore_trap INT "$_VM_OLD_TRAP_INT_RAW"
+  _vm_restore_trap TERM "$_VM_OLD_TRAP_TERM_RAW"
+  _vm_restore_trap WINCH "$_VM_OLD_TRAP_WINCH_RAW"
+  _VM_OLD_TRAP_EXIT_RAW=""
+  _VM_OLD_TRAP_INT_RAW=""
+  _VM_OLD_TRAP_TERM_RAW=""
+  _VM_OLD_TRAP_WINCH_RAW=""
 }
 
+# Draw a progress bar. Uses fixed bottom line when start_term is active.
+# Usage: progress_bar <current> <total> [label]
 progress_bar() {
-  local current=$1
-  local len=$2
-
-  local bar_char='#'
-  local empty_char='.'
-  local start_char='['
-  local end_char=']'
-
-  local perc_done=$((current * 100 / len))
-  local suffix=" $current/$len ($perc_done%)"
-  local length=$((COLUMNS - ${#suffix} - 2))
-  local num_bars=$((perc_done * length / 100))
-
-  local steps=4
-  local colors=("$BRED" "$BPURPLE" "$BCyan" "$BGreen")
-
-  local i pos_step color_idx color
-  local s=$start_char
-  for ((i = 0; i < num_bars; i++)); do
-    pos_step=$((i * steps / length))
-    color_idx=$((pos_step < steps ? pos_step : steps - 1))
-    color="${colors[color_idx]}"
-    s+="$color$bar_char$NC"
-  done
-  for ((i = num_bars; i < length; i++)); do
-    pos_step=$((i * steps / length))
-    color_idx=$((pos_step < steps ? pos_step : steps - 1))
-    color="${colors[color_idx]}"
-    s+="$color$empty_char$NC"
-  done
-  s+="$end_char"
-  s+="$suffix"
-  printf '\e7'                  # save cursor position
-  printf '\e[%d;%dH' "$LINES" 0 # move cursor to bottom
-  printf '\e[0K'                # erase from cursor to end of line
-  printf '%b' "$s"
-  printf '\e8' # restores the cursor to the last saved position
+  local current="${1:-0}" total="${2:-1}" label="${3:-}"
+  local width=28 filled empty pct bar
+  [[ $_VM_TERM_ACTIVE -eq 0 ]] && _vm_has_tty && start_term
+  ((total > 0)) || total=1
+  ((current >= 0)) || current=0
+  ((current <= total)) || current=$total
+  pct=$((current * 100 / total))
+  filled=$((current * width / total))
+  empty=$((width - filled))
+  bar=$(printf '%*s' "$filled" '' | tr ' ' '#')
+  bar+=$(printf '%*s' "$empty" '' | tr ' ' '.')
+  _vm_status_line "$(printf "${BCYAN}   [%s] %3d%% %s%s${NC}" "$bar" "$pct" "${label:+$label }" "($current/$total)")"
 }
 
+spinner_start() {
+  local label="${1:-working...}"
+  _VM_SPINNER_LABEL="$label"
+  _vm_has_tty || { _vm_print_status "   ⏳ $label"; return 0; }
+  start_term
+  _VM_SPINNER_ACTIVE=1
+  spinner_spin "$label" &
+  _VM_SPINNER_PID=$!
+}
+
+spinner_stop() {
+  local pid="$_VM_SPINNER_PID"
+  _VM_SPINNER_PID=""
+  [[ $_VM_SPINNER_ACTIVE -eq 1 ]] || { _VM_SPINNER_LABEL=""; return 0; }
+  _VM_SPINNER_ACTIVE=0
+  _VM_SPINNER_LABEL=""
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  _vm_clear_status_line
+}
+
+# Run a command with a spinner, then print success/failure.
+# Usage: run_with_spinner "Building nvim" make -j4
+run_with_spinner() {
+  local label="$1"
+  shift
+  local log rc=0 lines="${RUN_QUIET_TAIL_LINES:-20}"
+  log=$(mktemp)
+  spinner_start "$label"
+  "$@" >"$log" 2>&1 || rc=$?
+  spinner_stop
+  if ((rc == 0)); then
+    _vm_print_status "   ✅ $label"
+    rm -f "$log"
+    return 0
+  fi
+  _vm_print_error "   ❌ $label (exit $rc)"
+  _vm_print_status "   ↳ last $lines lines of output:"
+  tail -n "$lines" "$log" | while IFS= read -r line; do
+    _vm_print_status "      $line"
+  done
+  _vm_print_status "   ↳ full log: $log"
+  return "$rc"
+}
+
+_vm_has_tty() { [[ -t 1 ]]; }
+
+_vm_term_lines() {
+  local lines="${LINES:-}"
+  if [[ -z "$lines" ]]; then
+    lines=$(tput lines 2>/dev/null || echo 24)
+  fi
+  printf '%s' "$lines"
+}
+
+_vm_trap_raw() {
+  trap -p "$1" 2>/dev/null || true
+}
+
+_vm_trap_command() {
+  local sig="$1" raw="$2"
+  if [[ -n "$raw" ]]; then
+    # extract command from: trap -- 'cmd' EXIT
+    raw=${raw#trap -- }
+    raw=${raw% "$sig"}
+    raw=${raw#\'}
+    raw=${raw%\'}
+    printf '%s' "$raw"
+  fi
+}
+
+_vm_restore_trap() {
+  local sig="$1" raw="$2"
+  if [[ -n "$raw" ]]; then
+    eval "$raw"
+  else
+    trap - "$sig"
+  fi
+}
+
+_vm_chain_trap() {
+  local sig="$1" new_cmd="$2" old_cmd="$3"
+  if [[ -n "$old_cmd" ]]; then
+    trap -- "${new_cmd}; ${old_cmd}" "$sig"
+  else
+    trap -- "${new_cmd}" "$sig"
+  fi
+}
+
+_vm_term_init() {
+  _vm_has_tty || return 0
+  local lines
+  lines=$(_vm_term_lines)
+  shopt -s checkwinsize 2>/dev/null || true
+  (:)
+  printf '\n' 2>/dev/null || true
+  printf '\0337' 2>/dev/null || true             # save cursor
+  printf '\033[%d;%dr' 0 "$((lines - 1))" 2>/dev/null || true # scroll region
+  printf '\0338' 2>/dev/null || true             # restore cursor
+  printf '\033[1A' 2>/dev/null || true           # move up
+}
+
+_vm_term_resize() {
+  [[ $_VM_TERM_ACTIVE -eq 1 ]] || return 0
+  _vm_term_init
+}
+
+_vm_status_line() {
+  local text="$1"
+  local lines
+  if [[ $_VM_TERM_ACTIVE -eq 1 ]] && _vm_has_tty; then
+    lines=$(_vm_term_lines)
+    printf '\0337' 2>/dev/null || true
+    printf '\033[%d;%dH' "$lines" 0 2>/dev/null || true
+    printf '\033[0K' 2>/dev/null || true
+    printf '%b' "$text" 2>/dev/null || true
+    printf '\0338' 2>/dev/null || true
+  else
+    printf '%b\n' "$text" 2>/dev/null || true
+  fi
+}
+
+_vm_clear_status_line() {
+  local lines
+  [[ $_VM_TERM_ACTIVE -eq 1 ]] && _vm_has_tty || return 0
+  lines=$(_vm_term_lines)
+  printf '\0337' 2>/dev/null || true
+  printf '\033[%d;%dH' "$lines" 0 2>/dev/null || true
+  printf '\033[0K' 2>/dev/null || true
+  printf '\0338' 2>/dev/null || true
+}
+
+_vm_print_status() {
+  local msg="$1"
+  if command -v print_notes >/dev/null 2>&1; then
+    print_notes "$msg"
+  else
+    printf '%b\n' "${BCYAN}${msg}${NC}"
+  fi
+}
+
+_vm_print_error() {
+  local msg="$1"
+  if command -v print_error >/dev/null 2>&1; then
+    print_error "$msg"
+  else
+    printf '%b\n' "${BRED}${msg}${NC}" >&2
+  fi
+}
+
+# Spinner (fixed bottom line when start_term active).
 spinner_spin() {
-  # https://github.com/sindresorhus/cli-spinners/blob/main/spinners.json
-  # local chars=(
-  #   "▐⠂       ▌" "▐⠈       ▌" "▐ ⠂      ▌" "▐ ⠠      ▌" "▐  ⡀     ▌" "▐  ⠠     ▌"
-  #   "▐   ⠂    ▌" "▐   ⠈    ▌" "▐    ⠂   ▌" "▐    ⠠   ▌" "▐     ⡀  ▌" "▐     ⠠  ▌"
-  #   "▐      ⠂ ▌" "▐      ⠈ ▌" "▐       ⠂▌" "▐       ⠠▌" "▐       ⡀▌" "▐      ⠠ ▌"
-  #   "▐      ⠂ ▌" "▐     ⠈  ▌" "▐     ⠂  ▌" "▐    ⠠   ▌" "▐    ⡀   ▌" "▐   ⠠    ▌"
-  #   "▐   ⠂    ▌" "▐  ⠈     ▌" "▐  ⠂     ▌" "▐ ⠠      ▌" "▐ ⡀      ▌" "▐⠠       ▌"
-  # )
-  local chars=("🕛" "🕐" "🕑" "🕒" "🕓" "🕔" "🕕" "🕖" "🕗" "🕘" "🕙" "🕚")
-  local i
+  local label="${1:-working...}" i
+  local chars=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
+  _vm_has_tty || return 0
   while true; do
     for i in "${chars[@]}"; do
-      sleep .3
-      printf '\e7'                  # save cursor position
-      printf '\e[%d;%dH' "$LINES" 0 # move cursor to bottom
-      printf '\e[0K'                # erase from cursor to end of line
-      printf ' %s' "$i"
-      printf '\e8' # restores the cursor to the last saved position
+      _vm_status_line "$(printf "${BCYAN}   %s %s${NC}" "$i" "$label")"
+      sleep 0.1
     done
   done
 }
-spinner_pid=
-spinner_cleanup() {
-  if [[ -n $spinner_pid ]]; then
-    kill "$spinner_pid"
-  fi
-}
-spinner() {
-  trap spinner_cleanup exit
-  spinner_spin &
-  spinner_pid=$!
-}
-
-# start_term
-# for ((i=0; i < 100;i++)); do
-#   echo "hi $((i+1))"
-#   progress_bar "$((i+1))" "100"
-#   sleep 0.1
-# done
-
-# start_term
-# spinner
-# for ((i=0; i < 100; i++)); do
-#   echo "file $((i+1))"
-#   sleep 0.1
-# done

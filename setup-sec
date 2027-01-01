@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329 # Entry-point functions are dispatched by name via run_if.
-PATH="/usr/bin/:/usr/local/bin/:/bin:/usr/sbin/:/sbin:/snap/bin/:$HOME/.local/bin"
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
 
 # editorconfig-checker-disable
@@ -66,24 +66,6 @@ JTR_ROCM_FOLDER="/opt/rocm"
 
 # ******************************************************************************
 
-# HELPER :: install Go tool at pinned commit date -------------------------------
-# Args: $1 "owner/repo[/cmd]", $2 (optional) Go version (default: latest).
-go_github_commit_date_and_download() {
-  local spec="$1"
-  local version="${2:-latest}"
-  local owner repo addition
-  IFS='/' read -r owner repo addition <<<"$spec"
-
-  local last_commit
-  last_commit=$(curl -s "https://api.github.com/repos/${owner}/${repo}/commits" | jq -r '.[0].commit.committer.date')
-  echo 'LAST COMMIT' "[${repo}] ::" "$last_commit"
-
-  local package_path="${owner}/${repo}"
-  [[ -n "$addition" ]] && package_path="${package_path}/${addition}"
-  print_notes "   📥 installing '${package_path}'"
-  go install "github.com/${package_path}@${version}" 1>/dev/null
-}
-
 main() {
   if [[ $RUN_UPDATE_CHECK -eq 1 ]]; then
     run_update_check
@@ -112,15 +94,34 @@ main() {
   print_info2 "\n✅ All finished!"
 }
 
+# HELPER :: install Go tool at pinned commit date -------------------------------
+# Args: $1 "owner/repo[/cmd]", $2 (optional) Go version (default: latest).
+go_github_commit_date_and_download() {
+  local spec="$1"
+  local version="${2:-latest}"
+  local owner repo addition
+  IFS='/' read -r owner repo addition <<<"$spec"
+
+  local last_commit
+  last_commit=$(github_api "https://api.github.com/repos/${owner}/${repo}/commits" | jq -r '.[0].commit.committer.date' 2>/dev/null || true)
+  [[ -n "$last_commit" && "$last_commit" != "null" ]] && print_notes "   💡 ${repo} last commit :: $last_commit"
+
+  local package_path="${owner}/${repo}"
+  [[ -n "$addition" ]] && package_path="${package_path}/${addition}"
+  print_notes "   📥 installing '${package_path}'..."
+  run_quiet_hint "⏳ go install ${package_path}@${version}..." go install "github.com/${package_path}@${version}"
+}
+
 # ******************************************************************************
 
 # SERVICE :: install TOOLS -----------------------------------------------------
 install_tools() {
   print_info2 "\n🚀 TOOLS :: Installing additional tools..."
+  print_notes "   📋 plan :: select and install jq/nmap/Cargo/Go security tools (sudo may be requested)"
 
   if ! command -v fzf >/dev/null 2>&1; then
     print_notes "   📦 installing 'fzf' for tool selection..."
-    apt_install "   ⏳ installing fzf..." fzf || return 1
+    apt_install "⏳ installing fzf..." fzf || return 1
     sudo_drop
   fi
 
@@ -142,10 +143,6 @@ install_tools() {
     "gf:grep-friendly patterns (Go)"
   )
   local selections rc cargo_root trip_bin
-  local -a sudo_prefix=()
-  if [[ -n "$RUN_WITH_SUDO" ]]; then
-    sudo_prefix=("$RUN_WITH_SUDO")
-  fi
   selections=$(fzf_multi_select "Select security tools > " \
     "📦 Tab to select, Enter to install, Esc to cancel:" "" "${tools[@]}") || {
     rc=$?
@@ -189,29 +186,34 @@ install_tools() {
   [[ $need_go -eq 0 ]] || require_cmds go || return 1
 
   if ((${#apt_pkgs[@]} > 0)); then
-    apt_install "   ⏳ installing selected packages: ${apt_pkgs[*]}..." "${apt_pkgs[@]}" || return 1
+    apt_install "⏳ installing selected packages: ${apt_pkgs[*]}..." "${apt_pkgs[@]}" || return 1
     sudo_drop
   fi
 
+  local sec_i=0 sec_total=${#selections_arr[@]}
   for name in "${selections_arr[@]}"; do
+    sec_i=$((sec_i + 1))
+    progress_bar "$sec_i" "$sec_total" "security tools"
     case "$name" in
       jq | nmap) ;;
-      monolith) cargo install monolith 1>/dev/null ;;
-      rustscan) cargo install rustscan 1>/dev/null ;;
+      monolith) run_quiet_hint "⏳ installing monolith (cargo)..." cargo install monolith ;;
+      rustscan) run_quiet_hint "⏳ installing rustscan (cargo)..." cargo install rustscan ;;
       trip)
-        cargo install trippy --locked 1>/dev/null
+        run_quiet_hint "⏳ installing trippy (cargo)..." cargo install trippy --locked
         cargo_root="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-"$HOME/.cargo"}}"
         trip_bin="$cargo_root/bin/trip"
         [[ -x "$trip_bin" ]] || trip_bin="$(command -v trip || true)"
         [[ -n "$trip_bin" ]] || {
+          command -v deinit_term >/dev/null 2>&1 && deinit_term || true
           print_error "   ❌ Could not locate the installed 'trip' binary."
           return 1
         }
-        run_quiet "${sudo_prefix[@]}" setcap CAP_NET_RAW+p "$trip_bin" || {
+        run_quiet sudo_run setcap CAP_NET_RAW+p "$trip_bin" || {
+          command -v deinit_term >/dev/null 2>&1 && deinit_term || true
           print_error "   ❌ Failed to grant CAP_NET_RAW to '$trip_bin'."
           return 1
         }
-        [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
+        sudo_drop
         ;;
       gum) go_github_commit_date_and_download 'charmbracelet/gum' ;;
       httpx) go_github_commit_date_and_download 'projectdiscovery/httpx/cmd/httpx' ;;
@@ -225,6 +227,7 @@ install_tools() {
       gf) go_github_commit_date_and_download 'tomnomnom/gf' ;;
     esac
   done
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
 
   ### MicroShit ###
   # sudo snap install powershell --classic
@@ -258,33 +261,35 @@ install_tools() {
 # SERVICE :: install TOOLS REVERSE ---------------------------------------------
 install_tools_reverse() {
   print_info2 "\n🚀 TOOLS :: Installing additional reverse tools..."
-  print_notes "   📥 installing 'exiftool'"
-  sudo apt install exiftool
-  print_notes "   📥 installing 'binwalk'"
-  sudo apt install build-essential libfontconfig1-dev liblzma-dev
-  cargo install binwalk
-  print_notes "   📥 installing 'hexwalk'"
-  sudo apt install hexwalk
-  print_notes "   📥 installing 'volatility3'"
-  # shellcheck disable=SC1091
-  python3 -m venv "$HOME/.venv" && source "$HOME/.venv/bin/activate"
-  python3 -m pip install volatility3
-  print_info2 "🚀 TOOLS :: Additional reverse tools installed!"
+  print_notes "   📋 plan :: install exiftool, binwalk, hexwalk and volatility3 (sudo may be requested)"
+  require_cmds cargo python3 || return 1
+
+  apt_install "⏳ installing exiftool..." exiftool || return 1
+  apt_install "⏳ installing binwalk dependencies..." build-essential libfontconfig1-dev liblzma-dev || return 1
+  run_quiet_hint "⏳ compiling binwalk with cargo..." cargo install binwalk
+  apt_install "⏳ installing hexwalk..." hexwalk || return 1
+  print_notes "   📥 installing 'volatility3' into ~/.venv..."
+  ensure_dev_venv || return 1
+  run_quiet_hint "⏳ installing volatility3..." "$HOME/.venv/bin/python" -m pip install --upgrade volatility3
+  sudo_drop
+  print_info2 "✅ TOOLS :: Additional reverse tools installed!"
 }
 
 # SERVICE :: install TOOLS VULNERABILITY SCANNER -------------------------------
 install_tools_vuln_scan() {
   print_info2 "\n🚀 TOOLS :: Installing additional vulnerability scan tools..."
-  print_notes "   📥 installing 'grype'"
+  print_notes "   📋 plan :: download pinned grype and trivy binaries (no sudo required)"
+  print_notes "   📥 installing 'grype'..."
   download_github_binary 'https://github.com/anchore/grype' 'grype.*linux.*amd64\.tar\.gz'
-  print_notes "   📥 installing 'trivy'"
+  print_notes "   📥 installing 'trivy'..."
   download_github_binary 'https://github.com/aquasecurity/trivy' 'trivy.*Linux.*64bit\.tar\.gz'
-  print_info2 "🚀 TOOLS :: Additional vulnerability scan tools installed!"
+  print_info2 "✅ TOOLS :: Additional vulnerability scan tools installed!"
 }
 
 # SERVICE :: install TOOLS HARDENING SCANNER ------------------------------------------------------
 install_tools_hard_scan() {
   print_info2 "\n🚀 TOOLS :: Installing additional hardening scan tools..."
+  print_notes "   📋 plan :: download pinned syft, cnspec, dockle and maldet (sudo may be requested)"
   print_notes "   📥 installing 'syft'"
   download_github_binary 'https://github.com/anchore/syft' 'syft.*linux.*amd64\.tar\.gz'
   print_notes "   📥 installing 'cnspec'"
@@ -292,21 +297,20 @@ install_tools_hard_scan() {
   print_notes "   📥 installing 'dockle'"
   download_github_binary 'https://github.com/goodwithtech/dockle' 'dockle.*Linux.*64bit\.tar\.gz'
 
-  print_notes "   📥 installing 'maldet'"
   local packages_tools=(inotify-tools)
   local packages_build=()
   install_dependencies_needs packages_tools[@] packages_build[@]
   local maldet_archive="$DEPS_INSTALL_PATH/maldet.tar.gz"
   track_install_path "$maldet_archive"
-  mkdir -p "$VM_SEC_MALDET"
-  mkdir -p "$HOME/.local/bin"
-  curl -sSfLo "$maldet_archive" "$VERSION_MALDET_G/releases/download/v$VERSION_MALDET/maldet-$VERSION_MALDET.tar.gz"
-  tar -xzf "$maldet_archive" -C "$VM_SEC_MALDET"
+  mkdir -p "$VM_SEC_MALDET" "$USER_LOCAL_PREFIX_BIN"
+  run_quiet_hint "⏳ downloading maldet v$VERSION_MALDET..." \
+    curl -sSfLo "$maldet_archive" "$VERSION_MALDET_G/releases/download/v$VERSION_MALDET/maldet-$VERSION_MALDET.tar.gz"
+  run_quiet_hint "⏳ extracting maldet..." tar -xzf "$maldet_archive" -C "$VM_SEC_MALDET"
   rm -f -- "$maldet_archive"
   untrack_install_path "$maldet_archive"
-  ln -sf "$VM_SEC_MALDET/maldet-$VERSION_MALDET/files/maldet" "$HOME/.local/bin/maldet"
+  ln -sf "$VM_SEC_MALDET/maldet-$VERSION_MALDET/files/maldet" "$USER_LOCAL_PREFIX_BIN/maldet"
 
-  print_info2 "🚀 TOOLS :: Additional hardening scan tools installed!"
+  print_info2 "✅ TOOLS :: Additional hardening scan tools installed!"
 }
 
 # ******************************************************************************
@@ -314,23 +318,24 @@ install_tools_hard_scan() {
 # SERVICE :: install ROCM ------------------------------------------------------
 install_rocm() {
   print_info2 "\n🚀 ROCM :: Installing AMD ROCm support..."
+  print_notes "   📋 plan :: install ROCm apt packages and add $LOGNAME to render/video groups (sudo required)"
 
   local rocm_package="$DEPS_INSTALL_PATH/amdgpu-install.deb"
   track_install_path "$rocm_package"
   print_notes "   ⏳ downloading the ROCm installer package (~100 MB)..."
-  run_quiet curl -fsSL -o "$rocm_package" \
+  run_quiet_hint "⏳ downloading ROCm installer..." curl -fsSL -o "$rocm_package" \
     https://repo.radeon.com/amdgpu-install/latest/ubuntu/noble/amdgpu-install_7.0.1.70001-1_all.deb
-  $RUN_WITH_SUDO apt install -y "$rocm_package"
+  run_quiet_hint "⏳ installing amdgpu-install package..." \
+    sudo_run "${APT_ENV[@]}" apt-get install -y -qqq "$rocm_package"
   rm -f -- "$rocm_package"
   untrack_install_path "$rocm_package"
-  $RUN_WITH_SUDO apt update
-  $RUN_WITH_SUDO apt install -y python3-setuptools python3-wheel
-  $RUN_WITH_SUDO usermod -a -G render,video "$LOGNAME"
-  $RUN_WITH_SUDO apt install -y rocm
-  # $RUN_WITH_SUDO amdgpu-install --accept-eula --no-dkms --no-32 --usecase=graphics,rocm
+  apt_update || return 1
+  apt_install "⏳ installing ROCm dependencies..." python3-setuptools python3-wheel rocm || return 1
+  print_notes "   ⚙️ adding $LOGNAME to render,video groups..."
+  run_quiet sudo_run usermod -a -G render,video "$LOGNAME"
 
-  [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
-  print_info2 "🚀 ROCM :: AMD ROCm support installed!"
+  sudo_drop
+  print_info2 "✅ ROCM :: AMD ROCm support installed!"
 }
 
 # SERVICE :: install JOHN ------------------------------------------------------
@@ -339,57 +344,51 @@ install_john() {
   local s_name_u="JTR"
   local build_dir="${DEPS_INSTALL_PATH:?}/$s_name_l"
   print_info2 "\n🚀 $s_name_u :: install ${s_name_l}..."
+  print_notes "   📋 plan :: build pinned $s_name_l with OpenCL into ~/.local (sudo may be requested for build dependencies)"
   print_notes "   💡 current installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" -h 2>/dev/null | head -n1 | cut -d' ' -f-4)'"
   rm -rf -- "$build_dir"
   track_install_path "$build_dir"
 
-  # Define packages needed for build and install
   local packages_tools=()
   local packages_build=(git build-essential pkg-config libssl-dev libnss3-dev libkrb5-dev libgmp-dev libbz2-dev libopencl-clang-dev opencl-headers ocl-icd-opencl-dev)
   install_dependencies_needs packages_tools[@] packages_build[@]
 
-  print_notes "   💡 Cloning ${s_name_l}..."
-  git clone -q "$VERSION_JTR_G" "$build_dir"
+  print_notes "   📦 cloning ${s_name_l}..."
+  clone_repo "$VERSION_JTR_G" "$build_dir" "$VERSION_JTR"
   pushd "$build_dir" 1>/dev/null
-  [[ $INSTALL_SOURCE_FROM == 'release' ]] && git checkout -q "$VERSION_JTR"
 
-  print_notes "   💡 Build and install ${s_name_l}..."
+  print_notes "   🔧 building ${s_name_l} (OpenCL enabled, this can take a while)..."
   pushd "$DEPS_INSTALL_PATH/$s_name_l/src" 1>/dev/null
-
-  ./configure \
+  run_quiet_hint "⏳ configuring john..." ./configure \
     LDFLAGS="-L$JTR_ROCM_FOLDER/lib" \
     CPPFLAGS="-I$JTR_ROCM_FOLDER/include" \
     --prefix="$USER_LOCAL_PREFIX" \
     --exec_prefix="$USER_LOCAL_PREFIX_BIN" \
-    --enable-opencl \
-    1>/dev/null
-  make -s clean 1>/dev/null
-  make -sj"$(nproc)" 1>/dev/null
-  make -sj"$(nproc)" strip 1>/dev/null
+    --enable-opencl
+  run_quiet_hint "⏳ compiling john..." make -s clean
+  run_quiet_hint "⏳ compiling john binaries..." make -sj"$(nproc)"
+  run_quiet_hint "⏳ stripping john binaries..." make -sj"$(nproc)" strip
 
-  # Copy the "run" directory (which contains additional tools) to a persistent location.
-  if [ -d "$build_dir/run" ]; then
+  if [[ -d "$build_dir/run" ]]; then
     rm -rf "$build_dir/run"/*.dSYM >/dev/null || true
-    mkdir -p "$USER_LOCAL_PREFIX_BIN"
+    mkdir -p "$USER_LOCAL_PREFIX_BIN" "$USER_LOCAL_PREFIX/share/john"
     mv -f "$build_dir/run"/{john,john-*,*2john,unshadow,unique,undrop,unafs,base64conv,tgtsnarf,mkvcalcproba,genmkvpwd,calc_stat,raw2dyna,cprepair,SIPdump} \
-      "$USER_LOCAL_PREFIX_BIN" >/dev/null || true
-    mkdir -p "$USER_LOCAL_PREFIX/share/john"
-    cp -a "$build_dir/run"/* "$USER_LOCAL_PREFIX/share/john" >/dev/null || true
-    mv -f "$USER_LOCAL_PREFIX/share/john"/*.{pl,py,rb} "$USER_LOCAL_PREFIX/share/john"/{relbench,benchmark-unify,mailer,makechr} "$USER_LOCAL_PREFIX_BIN" >/dev/null || true
+      "$USER_LOCAL_PREFIX_BIN" >/dev/null 2>&1 || true
+    cp -a "$build_dir/run"/* "$USER_LOCAL_PREFIX/share/john" >/dev/null 2>&1 || true
+    mv -f "$USER_LOCAL_PREFIX/share/john"/*.{pl,py,rb} "$USER_LOCAL_PREFIX/share/john"/{relbench,benchmark-unify,mailer,makechr} "$USER_LOCAL_PREFIX_BIN" >/dev/null 2>&1 || true
   fi
 
   popd 1>/dev/null
   popd 1>/dev/null
   rm -rf -- "$build_dir"
   untrack_install_path "$build_dir"
-  print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" -h 2>/dev/null | head -n1 | cut -d' ' -f-4)'"
+  clear_install_paths
 
-  # Remove build dependencies if any
   install_dependencies_needs_rm
-
-  print_info2 "🚀 $s_name_u :: $s_name_l installed!"
+  print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" -h 2>/dev/null | head -n1 | cut -d' ' -f-4)'"
   print_notes "   💡 Verify OpenCL devices with: john --list=opencl-devices"
   print_notes "   💡 Use '--device=X' to select AMD GPU (check device numbers)"
+  print_info2 "✅ $s_name_u :: $s_name_l installed!"
 }
 
 # SERVICE :: install HASHCAT ---------------------------------------------------
@@ -398,72 +397,66 @@ install_hashcat() {
   local s_name_u="HASHCAT"
   local build_dir="${DEPS_INSTALL_PATH:?}/$s_name_l"
   print_info2 "\n🚀 $s_name_u :: install ${s_name_l}..."
+  print_notes "   📋 plan :: build pinned $s_name_l with OpenCL into ~/.local (sudo may be requested for build dependencies)"
   print_notes "   💡 current installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" --version 2>/dev/null | head -n1)'"
   rm -rf -- "$build_dir"
   track_install_path "$build_dir"
 
-  # Define packages needed for build and install
   local packages_tools=(clinfo pocl-opencl-icd ocl-icd-libopencl1)
   local packages_build=(git build-essential pkg-config opencl-headers ocl-icd-opencl-dev zlib1g-dev)
   install_dependencies_needs packages_tools[@] packages_build[@]
 
-  print_notes "   💡 Cloning ${s_name_l}..."
-  git clone -q "$VERSION_HASHCAT_G" "$build_dir"
+  print_notes "   📦 cloning ${s_name_l}..."
+  clone_repo "$VERSION_HASHCAT_G" "$build_dir" "$VERSION_HASHCAT"
   pushd "$build_dir" 1>/dev/null
-  [[ $INSTALL_SOURCE_FROM == 'release' ]] && git checkout -q "$VERSION_HASHCAT"
 
-  print_notes "   💡 Build and install ${s_name_l}..."
-  make -s clean 1>/dev/null
-  make -sj"$(nproc)" SHARED=1 1>/dev/null
-  make install PREFIX="$USER_LOCAL_PREFIX" 1>/dev/null
+  print_notes "   🔧 building ${s_name_l}..."
+  run_quiet_hint "⏳ compiling hashcat..." make -s clean
+  run_quiet_hint "⏳ compiling hashcat binaries..." make -sj"$(nproc)" SHARED=1
+  run_quiet_hint "⏳ installing hashcat..." make install PREFIX="$USER_LOCAL_PREFIX"
   popd 1>/dev/null
   rm -rf -- "$build_dir"
   untrack_install_path "$build_dir"
-  print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" --version 2>/dev/null | head -n1)'"
+  clear_install_paths
 
-  # Remove build dependencies if any
   install_dependencies_needs_rm
-
-  if ! grep -q 'Device' < <(clinfo); then
+  print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/$s_name_l" --version 2>/dev/null | head -n1)'"
+  if ! grep -q 'Device' < <(clinfo 2>/dev/null); then
     print_warn "   ⚠️ No OpenCL devices found! Hashcat may not function correctly."
   fi
-
-  print_info2 "🚀 $s_name_u :: $s_name_l installed!"
+  print_info2 "✅ $s_name_u :: $s_name_l installed!"
 }
 
 # SERVICE :: install TIO -------------------------------------------------------
 install_tio() {
-  print_info2 "\n🚀 TIO :: install tio ..."
+  print_info2 "\n🚀 TIO :: install tio..."
+  print_notes "   📋 plan :: build pinned tio with meson into ~/.local (sudo may be requested for build dependencies)"
   print_notes "   💡 current installed version :: '$("$USER_LOCAL_PREFIX_BIN/tio" --version 2>/dev/null | head -n1)'"
   local build_dir="${DEPS_INSTALL_PATH:?}/tio"
   rm -rf -- "$build_dir"
   track_install_path "$build_dir"
 
-  # Define packages needed for build and install
-  # shellcheck disable=SC2034
   local packages_tools=(liblua5.2-0)
   # shellcheck disable=SC2034
   local packages_build=(git meson cmake ninja-build pkg-config libglib2.0-dev liblua5.2-dev)
   install_dependencies_needs packages_tools[@] packages_build[@]
 
-  print_notes "   💡 Cloning tio..."
-  git clone -q "$VERSION_TIO_G" "$build_dir"
+  print_notes "   📦 cloning tio..."
+  clone_repo "$VERSION_TIO_G" "$build_dir" "$VERSION_TIO"
   pushd "$build_dir" 1>/dev/null
-  [[ $INSTALL_SOURCE_FROM == 'release' ]] && git checkout -q "$VERSION_TIO"
 
-  print_notes "   💡 Build and install tio..."
-  meson setup build --prefix="$USER_LOCAL_PREFIX/" 1>/dev/null
-  meson compile -C build 1>/dev/null
-  meson install -C build 1>/dev/null
+  print_notes "   🔧 building tio..."
+  run_quiet_hint "⏳ configuring tio (meson)..." meson setup build --prefix="$USER_LOCAL_PREFIX/"
+  run_quiet_hint "⏳ compiling tio..." meson compile -C build
+  run_quiet_hint "⏳ installing tio..." meson install -C build
   popd 1>/dev/null
   rm -rf -- "$build_dir"
   untrack_install_path "$build_dir"
-  print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/tio" --version 2>/dev/null | head -n1)'"
+  clear_install_paths
 
-  # Remove build dependencies if any
   install_dependencies_needs_rm
-
-  print_info2 "🚀 TIO :: tio installed!"
+  print_notes "   💡 new installed version :: '$("$USER_LOCAL_PREFIX_BIN/tio" --version 2>/dev/null | head -n1)'"
+  print_info2 "✅ TIO :: tio installed!"
 }
 
 # ******************************************************************************
@@ -471,60 +464,55 @@ install_tio() {
 # SOURCE :: load lists ---------------------------------------------------------
 load_lists() {
   print_info2 "\n🚀 TOOLS :: Clone lists..."
+  print_notes "   📋 plan :: clone SecLists, PayloadsAllTheThings and nuclei-templates (no sudo required)"
 
-  print_notes "   ⬇️ Cloning 'SecLists'..."
   run_quiet_hint "⏳ cloning SecLists (large repo, several minutes)..." \
     git clone -q https://github.com/danielmiessler/SecLists.git "$VM_SEC_LISTS_SECLISTS"
-  print_notes "   ⬇️ Cloning 'PayloadsAllTheThings'..."
   run_quiet_hint "⏳ cloning PayloadsAllTheThings (large repo, several minutes)..." \
     git clone -q https://github.com/swisskyrepo/PayloadsAllTheThings.git "$VM_SEC_LISTS_PAYLOADS"
-
-  print_notes "   ⬇️ Cloning 'Nuclei Templates 1'..."
   run_quiet_hint "⏳ cloning nuclei-templates (large repo, several minutes)..." \
     git clone -q https://github.com/coffinxp/nuclei-templates.git "$VM_SEC_LISTS_NUCLEI/tmp1"
 
   print_info2 "🚀 TOOLS :: Lists cloning done!"
 }
+# SOURCE :: load templates -----------------------------------------------------
 load_templates() {
-  print_info2 "\n🚀 TOOLS :: Clone lists..."
+  print_info2 "\n🚀 TEMPLATES :: Download scanner templates..."
+  print_notes "   📋 plan :: download trivy and grype templates into $VM_SEC_TEMPLATES (no sudo required)"
+  mkdir -p "$VM_SEC_TEMPLATES"
 
-  print_notes "   ⬇️ Download 'trivy html template'..."
-  run_quiet curl -fsSL "$VM_SEC_TEMPLATES/trivy-html.tpl" \
-    https://github.com/aquasecurity/trivy/blob/main/contrib/html.tpl
-  print_notes "   ⬇️ Download 'grype html template'..."
-  run_quiet curl -fsSL "$VM_SEC_TEMPLATES/grype-html.tmpl" \
-    https://github.com/anchore/grype/raw/refs/heads/main/templates/html.tmpl
-  run_quiet curl -fsSL "$VM_SEC_TEMPLATES/grype-markdown.tmpl" \
-    https://github.com/anchore/grype/raw/refs/heads/main/templates/markdown.tmpl
+  run_quiet_hint "⏳ downloading trivy template..." curl -fsSL -o "$VM_SEC_TEMPLATES/trivy-html.tpl" \
+    https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/html.tpl
+  run_quiet_hint "⏳ downloading grype html template..." curl -fsSL -o "$VM_SEC_TEMPLATES/grype-html.tmpl" \
+    https://raw.githubusercontent.com/anchore/grype/main/templates/html.tmpl
+  run_quiet_hint "⏳ downloading grype markdown template..." curl -fsSL -o "$VM_SEC_TEMPLATES/grype-markdown.tmpl" \
+    https://raw.githubusercontent.com/anchore/grype/main/templates/markdown.tmpl
 
-  print_info2 "🚀 TOOLS :: Lists cloning done!"
+  print_info2 "✅ TEMPLATES :: templates ready!"
 }
 
 # SOURCE :: load nmap scripts --------------------------------------------------
 load_nmap_scripts() {
   print_info2 "\n🚀 NMAP :: Clone more nmap scripts..."
+  print_notes "   📋 plan :: clone vulners/vulscan scripts into $VM_SEC_NMAP_SCRIPTS and update DB (sudo required)"
 
-  print_notes "   ⬇️ Cloning 'vulnersCom/nmap-vulners'..."
-  $RUN_WITH_SUDO git clone -q https://github.com/vulnersCom/nmap-vulners "$VM_SEC_NMAP_SCRIPTS/nmap-vulners"
-  print_notes "   ⬇️ Cloning 'scipag/vulscan'..."
-  $RUN_WITH_SUDO git clone -q https://github.com/scipag/vulscan "$VM_SEC_NMAP_SCRIPTS/vulscan"
+  run_quiet_hint "⏳ cloning vulners script (sudo may ask for password)..." sudo_run git clone -q https://github.com/vulnersCom/nmap-vulners "$VM_SEC_NMAP_SCRIPTS/nmap-vulners"
+  run_quiet_hint "⏳ cloning vulscan script..." sudo_run git clone -q https://github.com/scipag/vulscan "$VM_SEC_NMAP_SCRIPTS/vulscan"
+  run_quiet_hint "⏳ updating nmap scripts..." sudo_run nmap --script-updatedb
 
-  print_notes "   💡 Update nmap scripts"
-  $RUN_WITH_SUDO nmap --script-updatedb 1>/dev/null
-
-  [[ $IS_SUDO_INSTALL -eq 1 ]] && sudo -k
-  print_info2 "🚀 NMAP :: Scripts cloning done!"
+  sudo_drop
+  print_info2 "✅ NMAP :: Scripts cloning done!"
 }
 
 # SOURCE :: load browser extensions --------------------------------------------
 load_ext_browser() {
   print_info2 "\n🚀 EXT :: Clone browser extensions..."
+  print_notes "   📋 plan :: clone wayback-url-finder extension (sudo required)"
 
-  print_notes "   ⬇️ Cloning 'wayback-url-finder'..."
-  $RUN_WITH_SUDO git clone -q https://github.com/coffinxp/wayback-url-finder "$VM_SEC_EXT_BROWSER"
+  run_quiet_hint "⏳ cloning browser extension..." sudo_run git clone -q https://github.com/coffinxp/wayback-url-finder "$VM_SEC_EXT_BROWSER"
 
   print_notes "   💡 Do not forget load extensions in your browser!"
-  print_info2 "🚀 EXT :: Browser extensions cloning done!"
+  print_info2 "✅ EXT :: Browser extensions cloning done!"
 }
 
 # ******************************************************************************
@@ -568,7 +556,7 @@ usage() {
   print_info "   🔧 Other flags:"
   print_info "     -s                                               Build from source where supported"
   print_info "     -d              --debug                          Enable shell debug tracing"
-  print_info "     -upc            --update-check                   Check for newer versions"
+  print_info "     -upc            --update-check                   Check versions (read-only)"
   print_info "     -h              --help                           Show this help message and exit"
 }
 
@@ -619,6 +607,7 @@ parse_args() {
       RUN_LOAD_EXT_BROWSER=1
       ;;
     -s)
+      # shellcheck disable=SC2034 # consumed by sourced install functions
       INSTALL_SOURCE_FROM=source
       ;;
     -d | --debug)

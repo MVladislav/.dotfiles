@@ -82,7 +82,7 @@ PROVIDERSV6=(
 
   "2a10:50c0::ad1:ff#adguard-sec-std-v6"
   "2a10:50c0::ad2:ff#adguard-sec-alt-v6"
-  "92a10:50c0::1:ff#adguard-unf-std-v6"
+  "2a10:50c0::1:ff#adguard-unf-std-v6"
   "2a10:50c0::2:ff#adguard-unf-alt-v6"
 
   # "2620:119:35::35#opendns-v6"

@@ -193,17 +193,21 @@ setup_opencode_rea() {
 setup_opencode() {
   print_section "⚙️ OPENCODE :: configuring opencode"
   print_info2 "🔗 OPENCODE :: config directory at $LN_OPENCODE"
+  print_notes "   📋 plan :: link base configs, select providers/MCPs/agents/LSP/plugins/skills, merge opencode.jsonc"
+  print_notes "   🔐 sudo not required for OpenCode config"
   mkdir -p "$LN_OPENCODE"
   link_config "OPENCODE" "$OPENCODE_CLI_CONFIG" "$LN_OPENCODE/cli.json"
   link_config "OPENCODE" "$OPENCODE_AGENTS_CONFIG" "$LN_OPENCODE/AGENTS.md"
   link_config "OPENCODE" "$OPENCODE_PLAYWRIGHT_CONFIG" "$LN_OPENCODE/playwright-mcp.json"
-  command -v jq >/dev/null 2>&1 || { print_notes "   ⚠️  jq not found, cannot configure opencode"; return; }
+  command -v jq >/dev/null 2>&1 || { print_notes "   ⚠️  jq not found, cannot configure opencode"; return 1; }
 
   local configure_permissions=1
   local permission_choice
   local -a merge_args=()
   while true; do
-    if ! read -r -p "Configure OpenCode permissions? [Y/n] " permission_choice; then
+    print_read "Configure OpenCode permissions? [Y/n] "
+    if ! read -r permission_choice; then
+      echo ""
       configure_permissions=-1
       print_notes "   ⏭️  No permission choice received; existing permissions will be kept."
       break
@@ -293,6 +297,7 @@ setup_opencode() {
   fi
 
   echo ""
+  print_notes "   ⚙️ building opencode.jsonc..."
   if [[ -n "$OPENCODE_CONFIG_MCP_COMBINED" && "$OPENCODE_CONFIG_MCP_COMBINED" != "CLEANUP" ]]; then
     opencode_config=$(jq --argjson m "$OPENCODE_CONFIG_MCP_COMBINED" '.mcp = $m' <<<"$opencode_config")
   fi
@@ -422,6 +427,7 @@ setup_opencode_web() {
   local opencode_bin choice rc=0 addr iface selection rows
   opencode_bin=$(command -v opencode 2>/dev/null || true)
   [[ -n "$opencode_bin" ]] || return 0
+  print_notes "   📋 plan :: optional OpenCode Web pairing (no sudo required)"
   if [[ ! -t 0 || ! -t 1 ]] || ! command -v fzf >/dev/null 2>&1; then
     print_notes "   💡 OpenCode Web is available with 'opencode pair' when you have an interactive terminal."
     return 0
@@ -489,7 +495,9 @@ setup_opencode_web() {
       print_notes "   ⚠️  OpenTunnel exposes this OpenCode server to the internet."
       print_notes "      Anyone who obtains the pairing link can reach this account until it expires; the tunnel stays reachable while enabled."
       local confirm=""
-      if ! read -r -p "Expose OpenCode to the internet through OpenTunnel? [y/N] " confirm; then
+      print_read "Expose OpenCode to the internet through OpenTunnel? [y/N] "
+      if ! read -r confirm; then
+        echo ""
         print_notes "   ⏭️  Remote setup cancelled; current server state is unchanged."
         return 0
       fi
@@ -557,6 +565,7 @@ config_varname() {
 select_opencode_section() {
   local prefix="$1"
   local label="$2"
+  print_notes "   📋 plan :: select ${label} (no sudo required)"
 
   local -n names_ref="OPENCODE_CONFIG_${prefix}_NAMES"
   local -n combined_ref="OPENCODE_CONFIG_${prefix}_COMBINED"
@@ -645,6 +654,7 @@ select_opencode_section() {
 # Built-in LSP servers start lazily (only when a matching file is opened), but
 # excluding unwanted ones avoids needless installs/memory. "ALL" = lsp:true.
 select_opencode_lsp() {
+  print_notes "   📋 plan :: select LSP servers (no sudo required)"
   if [[ ${#OPENCODE_CONFIG_LSP_NAMES[@]} -eq 0 ]]; then
     print_notes "   ⏭️  No LSP servers available, skipping"
     OPENCODE_CONFIG_LSP_COMBINED=""
@@ -697,6 +707,7 @@ select_opencode_lsp() {
 # $OPENCODE_CONFIG_PLUGIN_<UPPERNAME> package specs; "none" removes the managed
 # plugin key, an empty selection leaves it unchanged.
 select_opencode_plugins() {
+  print_notes "   📋 plan :: select OpenCode plugins (no sudo required)"
   OPENCODE_CONFIG_PLUGINS_COMBINED=""
   if [[ ${#OPENCODE_CONFIG_PLUGIN_NAMES[@]} -eq 0 ]]; then
     print_notes "   ⏭️  No plugins available, skipping"
@@ -847,6 +858,7 @@ reconcile_opencode_skills() {
 
 # SETUP :: opencode skills ----------------------------------------------------
 setup_opencode_skills() {
+  print_notes "   📋 plan :: sync managed OpenCode skills (no sudo required)"
   local skills_dir="$LN_OPENCODE/skills"
   local prune_upstream=0 # 1 = reconcile the upstream copies against the selection
 
@@ -995,7 +1007,10 @@ setup_opencode_skills() {
   tmp=$(mktemp -d)
   local -A cloned=() installed_dest=()
   local name skill_label skill_name dest source_skill
+  local skill_i=0 skill_total=${#skills_to_install[@]}
   for name in "${skills_to_install[@]}"; do
+    skill_i=$((skill_i + 1))
+    progress_bar "$skill_i" "$skill_total" "skills"
     skill_name="${name#*/}"
     skill_label="${name%%/*}"
     if [[ $skill_name == "$name" ]]; then
@@ -1060,26 +1075,13 @@ setup_opencode_skills() {
       print_notes "   ⚠️  skill not found upstream or has no SKILL.md: $name"
     fi
   done
+  command -v deinit_term >/dev/null 2>&1 && deinit_term || true
   rm -rf "$tmp"
 
   reconcile_opencode_skills "$skills_dir" "$prune_upstream" \
     "${skills_to_install[@]}" --managed "${!installed_dest[@]}"
 
   print_info2 "✅ SKILLS :: skills ready."
-}
-
-# SETUP :: herdr ---------------------------------------------------------------
-setup_herdr() {
-  print_section "HERDR :: config"
-  link_config "HERDR" "${PWD}/configs-single/herdr.toml" "$LN_HERDR"
-  print_section_end "✅ HERDR :: config ready."
-}
-
-# SETUP :: gh-dash ---------------------------------------------------------------
-setup_ghdash() {
-  print_section "GH-DASH :: config"
-  link_config "GH-DASH" "${PWD}/configs-single/gh-dash.yml" "$LN_GHDASH"
-  print_section_end "✅ GH-DASH :: config ready."
 }
 
 # HELPERS :: write OpenViking defaults -----------------------------------------
@@ -1134,6 +1136,7 @@ setup_openviking_defaults() {
 # terminal and mode it only reports.
 setup_openviking() {
   print_section "OPENVIKING :: setup local server"
+  print_notes "   📋 plan :: configure ov.conf/ovcli.conf and local user service (no sudo required)"
   local url="${OPENVIKING_URL:-"http://127.0.0.1:1933"}"
   local ov_home="${OPENVIKING_HOME:-"$HOME/.openviking"}"
   local ov_conf="${OPENVIKING_CONF:-"$ov_home/ov.conf"}"
@@ -1186,12 +1189,14 @@ setup_openviking() {
     llama_installed=$("$tool_bin/python" -c 'import llama_cpp; print(llama_cpp.__version__)' 2>/dev/null || true)
     if [[ $cpu_has_avx -eq 0 && "$llama_installed" != "$noavx_version" ]]; then
       print_notes "   📥 installing llama-cpp-python $noavx_version (last no-AVX wheel)..."
-      uv pip install --python "$tool_bin/python" --find-links "$PIP_FIND_LINKS" \
+      run_quiet_hint "⏳ installing llama-cpp-python $noavx_version..." \
+        uv pip install --python "$tool_bin/python" --find-links "$PIP_FIND_LINKS" \
         --reinstall-package llama-cpp-python "llama-cpp-python==$noavx_version" ||
         print_notes "   ⚠️  could not install the no-AVX llama-cpp-python wheel"
     elif [[ -z "$llama_installed" && "$setup_mode" == "auto" ]]; then
       print_notes "   📥 installing llama-cpp-python from the prebuilt wheel..."
-      uv pip install --python "$tool_bin/python" --find-links "$PIP_FIND_LINKS" llama-cpp-python ||
+      run_quiet_hint "⏳ installing llama-cpp-python..." \
+        uv pip install --python "$tool_bin/python" --find-links "$PIP_FIND_LINKS" llama-cpp-python ||
         print_notes "   ⚠️  local embedding runtime install failed"
     fi
   fi
@@ -1236,9 +1241,9 @@ setup_openviking() {
 
   if command -v systemctl >/dev/null 2>&1; then
     link_config "OPENVIKING" "$OPENVIKING_SERVICE_CONFIG" "$unit"
-    systemctl --user daemon-reload 2>/dev/null || true
-    systemctl --user reset-failed "$unit_name" 2>/dev/null || true
-    if systemctl --user enable --now "$unit_name" 2>/dev/null; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user reset-failed "$unit_name" >/dev/null 2>&1 || true
+    if systemctl --user enable --now "$unit_name" >/dev/null 2>&1; then
       print_notes "   ✅ systemd user service $unit_name enabled"
     else
       print_notes "   ⚠️  could not enable the user service (no user systemd session?)"
@@ -1273,6 +1278,7 @@ setup_openviking() {
 # SETUP :: filebrowser -----------------------------------------------------------
 setup_filebrowser() {
   print_section "FILEBROWSER :: config"
+  print_notes "   📋 plan :: create filebrowser config/users (no sudo required)"
   print_info2 "🔗 FILEBROWSER :: config dir at $LN_FILEBROWSER (config.yaml + filebrowser.db)"
   mkdir -p "$LN_FILEBROWSER"
   mkdir -p "$FILEBROWSER_ROOT"

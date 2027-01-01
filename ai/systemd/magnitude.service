@@ -1,5 +1,12 @@
+# systemd user unit :: Magnitude local inference service
+# Linked by 'setup-ai -imag' / '-smag' flows into ~/.config/systemd/user/.
+#
+#   systemctl --user start|stop|restart|status magnitude
+#   journalctl --user -u magnitude -f
+
 [Unit]
 Description=Magnitude local inference service
+Documentation=https://github.com/magnitudedev/magnitude
 After=network.target
 StartLimitBurst=5
 StartLimitIntervalSec=300
@@ -9,6 +16,11 @@ Type=simple
 ExecStart=%h/.magnitude/bin/magnitude serve
 Restart=on-failure
 RestartSec=10
+
+# Keep the service unprivileged; it only needs its own state under $HOME.
+NoNewPrivileges=true
+PrivateTmp=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=default.target

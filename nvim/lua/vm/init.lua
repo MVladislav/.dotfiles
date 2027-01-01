@@ -15,11 +15,8 @@ end
 -- =====================
 -- Autocommands
 -- =====================
-local augroup = vim.api.nvim_create_augroup
-local VmGroup = augroup("vm", {})
-
 -- Highlight text after yank
-local yank_group = augroup("HighlightYank", {})
+local yank_group = vim.api.nvim_create_augroup("HighlightYank", {})
 vim.api.nvim_create_autocmd("TextYankPost", {
   group = yank_group,
   pattern = "*",

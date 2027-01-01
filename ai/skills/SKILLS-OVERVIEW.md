@@ -64,7 +64,7 @@ These live in `ai/skills/SKILL-*.md` and are symlinked by `setup-ai -soc` / `set
 
 ## Upstream Skill Catalog (Selectable via `setup-ai -soc`)
 
-Sources are pinned in `ai/config/setup-ai-opencode.conf` (`OPENCODE_SKILL_SOURCES`). Default selection: `gh-review-requests gha-security-review mattpocock/engineering-stack rea/reverse-engineer-anything homeassistant/home-assistant-best-practices ponytail/ponytail-stack`.
+Sources are pinned in `ai/config/setup-ai-opencode.conf` (`OPENCODE_SKILL_SOURCES`). Default selection: `gh-review-requests gha-security-review mattpocock/engineering-stack rea/reverse-engineer-anything homeassistant/home-assistant-best-practices ponytail/ponytail-stack crowdsec/crowdsec-stack`.
 
 ### Sentry / GitHub Review Skills
 
@@ -86,6 +86,14 @@ Sources are pinned in `ai/config/setup-ai-opencode.conf` (`OPENCODE_SKILL_SOURCE
 | Skill                       | Use when                                                                                                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `reverse-engineer-anything` | REA-driven analysis of APKs, firmware, native binaries, Electron apps, pcaps, web captures, etc. Pair with `rea` MCP and/or `rea-investigator` agent. |
+
+### CrowdSec Stack (`crowdsec/crowdsec-stack`)
+
+| Skill                    | Use when                                                                                                                                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crowdsec`               | Install, configure, operate, or debug CrowdSec (engine, `cscli`, bouncers, WAF/AppSec, hub collections, fail2ban migration).                             |
+| `crowdsec-hub-authoring` | Write, test, or review CrowdSec hub items: parsers, scenarios, whitelists/postoverflows, collections, contexts, AppSec rules, and `cscli hubtest` tests. |
+| `crowdsec-service-api`   | Drive the premium CrowdSec Console Service API (cloud blocklists, allowlists, firewall integrations, metrics, org decisions).                            |
 
 ### Ponytail Stack (`ponytail/ponytail-stack`)
 

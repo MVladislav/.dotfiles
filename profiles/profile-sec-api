@@ -13,6 +13,7 @@ VM_SEC_USER_AGENT=${VM_SEC_USER_AGENT:-'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; 
 ## FUNCTIONS:: ...
 ##
 ######################################################################
+if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
 vm_sec_shodan() {
   if [[ -z "${SHODAN_API_KEY}" ]]; then
     echo "Error: 'SHODAN_API_KEY' environment variable must be set" >&2
@@ -31,12 +32,14 @@ vm_sec_shodan() {
   query="query=${query}&facets=country:2,org:2,port:2"
   curl -sSfL "https://api.shodan.io/shodan/host/search?key=${SHODAN_API_KEY}&$query" | jq
 }
+fi
 
 ######################################################################
 ##
 ## FUNCTIONS:: ...
 ##
 ######################################################################
+if command -v curl >/dev/null 2>&1; then
 vm_sec_api_doc_search() {
   # Function to check for active API documentation endpoints on a domain
   if [ -z "$1" ]; then
@@ -188,12 +191,14 @@ vm_sec_api_doc_search() {
   fi
   return 0
 }
+fi
 
 ######################################################################
 ##
 ## FUNCTIONS:: APT search
 ##
 ######################################################################
+if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
 vm_sec_search_apt() {
   if [ "$#" -lt 2 ]; then
     echo "Usage: $0 <[name|tool|location|raw]> <NAME>"
@@ -485,3 +490,4 @@ vm_sec_search_vulns() {
     }
   ' <<<"$merged_json"
 }
+fi

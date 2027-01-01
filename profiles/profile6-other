@@ -134,6 +134,8 @@ vm_convert_md_to_html() {
   firefox "$filename.html"
 }
 
+# Legacy Pandoc/Eisvogel conversion. Prefer the standalone 'vm-md2pdf' helper
+# for new documents; keep this available for template-based output.
 vm_convert_md_to_pdf() {
   if [ -z "$1" ]; then
     echo "Usage: $0 <MARKDOWN_FILE>"
@@ -168,14 +170,22 @@ vm_convert_md_to_pdf() {
 
   # Check if the template file exists, if not, download it
   if [ ! -f "$template_path" ]; then
+    local tmp_dir
     mkdir -p "$(dirname "$template_path")"
+    tmp_dir=$(mktemp -d) || return 1
     echo "Template not found locally. Downloading from URL..."
-    if ! curl -sSfL -o "${template_path}.tar.gz" "$template_url"; then
+    if ! curl -sSfL -o "$tmp_dir/Eisvogel.tar.gz" "$template_url"; then
       echo "Error: Failed to download the template from '$template_url'."
+      rm -rf "$tmp_dir"
       return 1
     fi
-    tar xf "${template_path}.tar.gz" --strip-components=1 Eisvogel-3.1.0/eisvogel.latex
-    rm -f "${template_path}.tar.gz"
+    if ! tar xf "$tmp_dir/Eisvogel.tar.gz" -C "$tmp_dir" --strip-components=1 Eisvogel-3.1.0/eisvogel.latex; then
+      echo "Error: Failed to extract the template from '$template_url'."
+      rm -rf "$tmp_dir"
+      return 1
+    fi
+    mv "$tmp_dir/eisvogel.latex" "$template_path"
+    rm -rf "$tmp_dir"
     echo "Template downloaded successfully."
   fi
 
@@ -302,13 +312,18 @@ vm_convert_gif() {
 
   local input="$1"
   local output="${input%.*}.gif"
-  local temp_video="${input%.*}.mp4"
-  local palette="/tmp/palette.png"
+  local temp_video palette
 
   local codec="libx264" # libx264 | libx265
   local quality=23      # Lower quality for better file size
   local fps=10          # Reduce fps to optimize GIF size
   local scale=512       # Lower resolution for smaller GIF size
+
+  temp_video=$(mktemp --suffix=.mp4) || return 1
+  palette=$(mktemp --suffix=.png) || {
+    rm -f "$temp_video"
+    return 1
+  }
 
   # -vaapi_device /dev/dri/renderD128 \
   ffmpeg -y -v error -hide_banner -i "$input" \
@@ -322,20 +337,22 @@ vm_convert_gif() {
     "$temp_video" >/dev/null 2>&1 ||
     {
       echo "Failed to convert video!"
+      rm -f "$temp_video" "$palette"
       return 1
     }
 
   ffmpeg -y -v error -hide_banner -i "$temp_video" -vf "fps=$fps,scale=$scale:-1:flags=lanczos,palettegen=stats_mode=diff" "$palette" >/dev/null 2>&1 ||
     {
       echo "Failed to convert palette!"
+      rm -f "$temp_video" "$palette"
       return 1
     }
-  ffmpeg -y -v error -hide_banner -i "$temp_video" -i "$palette" -filter_complex "fps=$fps,scale=$scale:-1:flags=lanczos[x];[x][1:v]paletteuse" "$output" >/dev/null 2>&1 ||
-    {
-      echo "Failed to convert gif!"
-      rm "$palette"
-      return 1
-    }
+  if ! ffmpeg -y -v error -hide_banner -i "$temp_video" -i "$palette" -filter_complex "fps=$fps,scale=$scale:-1:flags=lanczos[x];[x][1:v]paletteuse" "$output" >/dev/null 2>&1; then
+    echo "Failed to convert gif!"
+    rm -f "$temp_video" "$palette"
+    return 1
+  fi
+  rm -f "$temp_video" "$palette"
 }
 
 ######################################################################
@@ -401,77 +418,98 @@ vm_shortcut_appimage() {
 
 ######################################################################
 ##
-## ionos: ...
+## ionos: manage IONOS DynDNS records via the DNS API
 ##
 ######################################################################
 vm_ionos_api() {
-  if [ $# -lt 0 ]; then
+  case "${1:-}" in
+  -h | --help)
     echo "Usage: $0"
+    echo "  Prompts for an IONOS API prefix/secret, lets you inspect a zone,"
+    echo "  then replaces the DynDNS record for the entered domains."
+    return 0
+    ;;
+  "") ;;
+  *)
+    echo "Unknown option: $1" >&2
     return 1
-  fi
+    ;;
+  esac
 
-  local prefix
-  local secret
-  echo -n "Prefix: "
+  check_command curl || return 1
+  check_command jq || return 1
+  check_command fzf || return 1
+
+  local api_base="https://api.hosting.ionos.com/dns/v1"
+  local prefix secret api_key response response_choose name id
+  printf 'Prefix: '
   read -rs prefix
-  if [ -z "$prefix" ]; then
-    echo "No prefix entered"
+  printf '\n'
+  if [[ -z "$prefix" ]]; then
+    echo "No prefix entered" >&2
     return 1
   fi
-  echo -n "Secret: "
+  printf 'Secret: '
   read -rs secret
-  if [ -z "$secret" ]; then
-    echo "No secret entered"
+  printf '\n'
+  if [[ -z "$secret" ]]; then
+    echo "No secret entered" >&2
+    return 1
+  fi
+  api_key="${prefix}.${secret}"
+
+  response=$(curl -fsSL -H "X-API-Key: $api_key" "$api_base/zones") || {
+    echo "ERROR: API request failed for URL: GET $api_base/zones" >&2
+    return 1
+  }
+  if ! response_choose=$(jq -r '.[] | "\(.name) :: \(.id)"' <<<"$response" |
+    fzf --prompt="Select zone: " --height=~40% --border); then
+    echo "No selection made"
+    return 0
+  fi
+  if [[ -z "$response_choose" ]]; then
+    echo "No selection made"
+    return 0
+  fi
+
+  name=${response_choose%% :: *}
+  id=${response_choose##* :: }
+  echo "You selected: name=$name, id=$id"
+
+  response=$(curl -fsSL -H "X-API-Key: $api_key" "$api_base/zones/$id") || {
+    echo "ERROR: API request failed for URL: GET $api_base/zones/$id" >&2
+    return 1
+  }
+  jq . <<<"$response" || printf '%s\n' "$response"
+
+  local domains_input domains_json response_delete response_post payload
+  echo "Please enter domain names separated by comma:"
+  read -r domains_input
+  domains_json=$(printf '%s' "$domains_input" | tr -s '[:space:]' ',' |
+    jq -R -s 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))') || {
+    echo "ERROR: could not parse domain list" >&2
+    return 1
+  }
+  if [[ "$(jq 'length' <<<"$domains_json")" -eq 0 ]]; then
+    echo "No domain names entered" >&2
     return 1
   fi
 
-  local response
-  # local response_choose
-  # response=$(curl -f -s -S -k -X GET https://api.hosting.ionos.com/dns/v1/zones -H "X-API-Key: $prefix.$secret" || {
-  #   echo "ERROR: API request failed for URL: https://api.hosting.ionos.com/dns/v1/zones"
-  #   return 1
-  # })
-  # response_choose=$(echo "$response" | jq -r '.[] | "\(.name) :: \(.id)"' | fzf)
-
-  # local name
-  # local id
-  # if [ -z "$response_choose" ]; then
-  #   echo "No selection made"
-  #   return 0
-  # fi
-
-  # name=$(echo "$response_choose" | cut -d' ' -f1)
-  # id=$(echo "$response_choose" | cut -d' ' -f3)
-  # echo "You selected: name=$name, id=$id"
-
-  # response=$(curl -f -s -S -k -X GET "https://api.hosting.ionos.com/dns/v1/zones/$id" -H "X-API-Key: $prefix.$secret")
-  # echo "$response" | jq
-
-  local domains
-  echo "Please enter domain names separated by comma:"
-  read -r domains
-
-  domains=$(echo "$domains" | tr -s ' ' ',')
-  domains="${domains//,/\",\"}"
-  domains="\"$domains\""
-
-  response=$(curl -sSfL -k -X DELETE "https://api.hosting.ionos.com/dns/v1/dyndns" \
-    -H "X-API-Key: $prefix.$secret" || {
-    echo "ERROR: API request failed for URL: DELETE https://api.hosting.ionos.com/dns/v1/dyndns"
+  response_delete=$(curl -fsSL -X DELETE "$api_base/dyndns" -H "X-API-Key: $api_key") || {
+    echo "ERROR: API request failed for URL: DELETE $api_base/dyndns" >&2
     return 1
-  })
-  echo "$response" | jq
+  }
+  jq . <<<"$response_delete" || printf '%s\n' "$response_delete"
 
-  response=$(curl -sSfL -k -X POST "https://api.hosting.ionos.com/dns/v1/dyndns" \
-    -H "X-API-Key: $prefix.$secret" \
-    -H "accept: application/json" \
+  payload=$(jq -cn --argjson domains "$domains_json" --arg description "My DynamicDns" \
+    '{domains: $domains, description: $description}') || return 1
+  response_post=$(curl -fsSL -X POST "$api_base/dyndns" \
+    -H "X-API-Key: $api_key" \
+    -H "Accept: application/json" \
     -H "Content-Type: application/json" \
-    -d "{
-      \"domains\":[$domains],
-      \"description\": \"My DynamicDns\"
-    }" || {
-    echo "ERROR: API request failed for URL: POST https://api.hosting.ionos.com/dns/v1/dyndns"
+    -d "$payload") || {
+    echo "ERROR: API request failed for URL: POST $api_base/dyndns" >&2
     return 1
-  })
-  echo "$response" | jq
+  }
+  jq . <<<"$response_post" || printf '%s\n' "$response_post"
 }

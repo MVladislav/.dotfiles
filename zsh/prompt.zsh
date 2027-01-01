@@ -4,6 +4,7 @@
 
 # Disable Python venv default prompt prefix; we render venv in the prompt.
 export VIRTUAL_ENV_DISABLE_PROMPT=1
+setopt prompt_subst
 
 # ------------------------------------------------------------------------------
 # Config (override in zshrc before or after sourcing)
@@ -119,6 +120,10 @@ typeset -g _vm_prompt_exec_start=0
 typeset -g _vm_prompt_exec_elapsed=0
 typeset -g _vm_prompt_opened=false
 typeset -g _vm_prompt_git_root=""
+typeset -g _vm_prompt_git_root_cache_dir=""
+typeset -g _vm_prompt_output=""
+typeset -g _vm_prompt_cached_version=""
+typeset -gA _vm_prompt_version_cache
 
 # ------------------------------------------------------------------------------
 # Rendering (Spaceship-like: bold prefix/suffix, bold colored content)
@@ -143,7 +148,18 @@ _vm_prompt_section() {
     result+="%{%B%}${suffix}%{%b%}"
   fi
 
-  print -n "$result"
+  _vm_prompt_output+="$result"
+}
+
+_vm_prompt_tool_version() {
+  local key="$1"
+  shift
+  local cache_key="$key:$PWD:$PATH"
+  if [[ -z "${_vm_prompt_version_cache[$cache_key]+x}" ]]; then
+    _vm_prompt_version_cache[$cache_key]="$("$@" 2>/dev/null)"
+  fi
+  _vm_prompt_cached_version="${_vm_prompt_version_cache[$cache_key]}"
+  [[ -n "$_vm_prompt_cached_version" ]]
 }
 
 # ------------------------------------------------------------------------------
@@ -210,6 +226,10 @@ _vm_prompt_git() {
 
   if [[ "$line" == '## HEAD (no branch)' ]]; then
     branch=$(command git rev-parse --short HEAD 2>/dev/null)
+  elif [[ "$line" == '## No commits yet on '* ]]; then
+    branch="${line#\#\# No commits yet on }"
+  elif [[ "$line" == '## Initial commit on '* ]]; then
+    branch="${line#\#\# Initial commit on }"
   elif [[ "$line" == '## '* ]]; then
     branch="${line#\#\# }"
     branch="${branch%%...*}"
@@ -309,7 +329,10 @@ _vm_prompt_python() {
   [[ "$VM_PROMPT_PYTHON_SHOW" == true ]] || return
   _vm_prompt_has_marker .python-version requirements.txt pyproject.toml Pipfile setup.py tox.ini || [[ -n "$VIRTUAL_ENV" ]] || return
   local ver
-  ver=$(command python3 --version 2>/dev/null || command python --version 2>/dev/null) || return
+  if ! _vm_prompt_tool_version python3 python3 --version; then
+    _vm_prompt_tool_version python python --version || return
+  fi
+  ver="$_vm_prompt_cached_version"
   ver="${ver#Python }"
   _vm_prompt_section "$VM_PROMPT_PYTHON_COLOR" "$VM_PROMPT_PYTHON_PREFIX" "$VM_PROMPT_PYTHON_SUFFIX" "$VM_PROMPT_PYTHON_SYMBOL" "$ver"
 }
@@ -317,8 +340,8 @@ _vm_prompt_python() {
 _vm_prompt_node() {
   [[ "$VM_PROMPT_NODE_SHOW" == true ]] || return
   _vm_prompt_has_marker package.json .node-version .nvmrc || return
-  local ver
-  ver=$(command node --version 2>/dev/null) || return
+  _vm_prompt_tool_version node node --version || return
+  local ver="$_vm_prompt_cached_version"
   ver="${ver#v}"
   _vm_prompt_section "$VM_PROMPT_NODE_COLOR" "$VM_PROMPT_NODE_PREFIX" "$VM_PROMPT_NODE_SUFFIX" "$VM_PROMPT_NODE_SYMBOL" "$ver"
 }
@@ -326,8 +349,8 @@ _vm_prompt_node() {
 _vm_prompt_golang() {
   [[ "$VM_PROMPT_GOLANG_SHOW" == true ]] || return
   _vm_prompt_has_marker go.mod Gopkg.toml Gopkg.lock glide.yaml || return
-  local ver
-  ver=$(command go version 2>/dev/null) || return
+  _vm_prompt_tool_version go go version || return
+  local ver="$_vm_prompt_cached_version"
   ver="${ver#go version go}"
   ver="${ver%% *}"
   _vm_prompt_section "$VM_PROMPT_GOLANG_COLOR" "$VM_PROMPT_GOLANG_PREFIX" "$VM_PROMPT_GOLANG_SUFFIX" "$VM_PROMPT_GOLANG_SYMBOL" "$ver"
@@ -336,8 +359,8 @@ _vm_prompt_golang() {
 _vm_prompt_rust() {
   [[ "$VM_PROMPT_RUST_SHOW" == true ]] || return
   _vm_prompt_has_marker Cargo.toml || return
-  local ver
-  ver=$(command rustc --version 2>/dev/null) || return
+  _vm_prompt_tool_version rustc rustc --version || return
+  local ver="$_vm_prompt_cached_version"
   ver="${ver#rustc }"
   ver="${ver%% *}"
   _vm_prompt_section "$VM_PROMPT_RUST_COLOR" "$VM_PROMPT_RUST_PREFIX" "$VM_PROMPT_RUST_SUFFIX" "$VM_PROMPT_RUST_SYMBOL" "$ver"
@@ -394,13 +417,20 @@ _vm_prompt_precmd() {
   else
     _vm_prompt_exec_elapsed=0
   fi
+  _vm_prompt_render
+  PROMPT="$_vm_prompt_output"
+  PS2="%{%B%F{yellow}%}%_ %{%b%f%}${VM_PROMPT_CHAR_SYMBOL}"
 }
 
 _vm_prompt_render() {
+  _vm_prompt_output=""
   _vm_prompt_opened="$VM_PROMPT_FIRST_PREFIX_SHOW"
-  _vm_prompt_git_root=$(command git rev-parse --show-toplevel 2>/dev/null)
+  if [[ "$PWD" != "$_vm_prompt_git_root_cache_dir" ]]; then
+    _vm_prompt_git_root_cache_dir="$PWD"
+    _vm_prompt_git_root=$(command git rev-parse --show-toplevel 2>/dev/null) || _vm_prompt_git_root=""
+  fi
 
-  [[ "$VM_PROMPT_ADD_NEWLINE" == true ]] && print -n $'\n'
+  [[ "$VM_PROMPT_ADD_NEWLINE" == true ]] && _vm_prompt_output+=$'\n'
 
   _vm_prompt_user
   _vm_prompt_dir
@@ -414,7 +444,7 @@ _vm_prompt_render() {
   _vm_prompt_exec_time
   _vm_prompt_jobs
   _vm_prompt_exit_code
-  print -n $'\n'
+  _vm_prompt_output+=$'\n'
   _vm_prompt_char
 }
 
@@ -422,6 +452,6 @@ autoload -Uz add-zsh-hook
 add-zsh-hook preexec _vm_prompt_preexec
 add-zsh-hook precmd _vm_prompt_precmd
 
-PROMPT='$(_vm_prompt_render)'
+PROMPT=''
 RPROMPT=''
-PS2='%{%B%F{yellow}%}%_ %{%b%f%}'"$VM_PROMPT_CHAR_SYMBOL"
+PS2="%{%B%F{yellow}%}%_ %{%b%f%}${VM_PROMPT_CHAR_SYMBOL}"

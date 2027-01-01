@@ -1,38 +1,38 @@
 return {
   {
-    'rose-pine/neovim',
-    name = 'rose-pine',
+    "rose-pine/neovim",
+    name = "rose-pine",
     priority = 1000,
     lazy = false,
     config = function()
-      require('rose-pine').setup({
-        disable_background = true,
+      require("rose-pine").setup({
         styles = {
           italic = false,
+          transparency = true,
         },
       })
       require("config.ui").ColorMyPencils("rose-pine")
-    end
+    end,
   },
   {
-    'folke/tokyonight.nvim',
-    name = 'tokyonight',
+    "folke/tokyonight.nvim",
+    name = "tokyonight",
     priority = 1000,
     lazy = true,
     config = function()
       require("tokyonight").setup({
-        style = "storm",        -- The theme comes in three styles, `storm`, `moon`, a darker variant `night` and `day`
-        transparent = true,     -- Enable this to disable setting the background color
-        terminal_colors = true, -- Configure the colors used when opening a `:terminal` in [Neovim](https://github.com/neovim/neovim)
+        style = "storm",        -- storm, moon, night, or day
+        transparent = true,     -- Disable setting the background color
+        terminal_colors = true, -- Colors used for :terminal
         styles = {
           comments = { italic = false },
           keywords = { italic = false },
-          sidebars = "dark", -- style for sidebars, see below
-          floats = "dark",   -- style for floating windows
-        }
+          sidebars = "dark",
+          floats = "dark",
+        },
       })
       -- require("config.ui").ColorMyPencils("tokyonight")
-    end
+    end,
   },
   {
     "catppuccin/nvim",
@@ -57,6 +57,6 @@ return {
         },
       })
       -- require("config.ui").ColorMyPencils("catppuccin")
-    end
+    end,
   },
 }

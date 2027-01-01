@@ -1,6 +1,18 @@
 return {
   "nvim-tree/nvim-tree.lua",
   dependencies = "nvim-tree/nvim-web-devicons",
+  cmd = {
+    "NvimTreeToggle",
+    "NvimTreeFindFileToggle",
+    "NvimTreeCollapse",
+    "NvimTreeRefresh",
+  },
+  keys = {
+    { "<leader>ee", "<cmd>NvimTreeToggle<CR>", desc = "Toggle file tree" },
+    { "<leader>ef", "<cmd>NvimTreeFindFileToggle<CR>", desc = "Find current file in tree" },
+    { "<leader>ec", "<cmd>NvimTreeCollapse<CR>", desc = "Collapse file tree" },
+    { "<leader>er", "<cmd>NvimTreeRefresh<CR>", desc = "Refresh file tree" },
+  },
   config = function()
     local nvimtree = require("nvim-tree")
 
@@ -24,28 +36,23 @@ return {
             folder = {
               arrow_closed = "🠺",
               arrow_open = "🠻",
-            }
-          }
-        }
+            },
+          },
+        },
       },
       actions = {
         open_file = {
           window_picker = {
-            enable = false
-          }
-        }
+            enable = false,
+          },
+        },
       },
       filters = {
-        --dotfiles = true,
+        -- dotfiles = true,
       },
       git = {
-        ignore = false
-      }
+        ignore = false,
+      },
     })
-
-    vim.keymap.set("n", "<leader>ee", "<cmd>NvimTreeToggle<CR>")
-    vim.keymap.set("n", "<leader>ef", "<cmd>NvimTreeFindFileToggle<CR>")
-    vim.keymap.set("n", "<leader>ec", "<cmd>NvimTreeCollapse<CR>")
-    vim.keymap.set("n", "<leader>er", "<cmd>NvimTreeRefresh<CR>")
-  end
+  end,
 }

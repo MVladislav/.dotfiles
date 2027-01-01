@@ -7,15 +7,35 @@ if check_command_q pass; then
 
   vm_pass_setup() {
     # apt install gnupg pass
-    local use_current_folder gpg_id_file use_gpg all_keys existing_gpg_ids combined_keys selected_key key_id existing_uid
+    local use_current_folder gpg_id_file use_gpg all_keys existing_gpg_ids combined_keys selected_key key_id existing_uid repo_root
     local -a use_uids
 
-    use_current_folder=$(echo -e "yes\nno" | fzf --height=~40% --prompt="Initialize pass for current folder? ")
-    if [[ "$use_current_folder" == "yes" ]]; then
-      export PASSWORD_STORE_DIR="$PWD/.password-store"
-    elif [[ -z "$PASSWORD_STORE_DIR" ]]; then
-      export PASSWORD_STORE_DIR="$HOME/.password-store"
+    repo_root=""
+    if command -v git >/dev/null 2>&1; then
+      repo_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
     fi
+
+    if [[ -n "$repo_root" && "$repo_root" != "$PWD" ]]; then
+      use_current_folder=$(printf 'current folder\ngit repo root (%s)\nhome (~/.password-store)\n' "$repo_root" | fzf --height=~40% --prompt="Initialize pass store location: ")
+    else
+      use_current_folder=$(printf 'current folder\nhome (~/.password-store)\n' | fzf --height=~40% --prompt="Initialize pass store location: ")
+    fi
+
+    case "$use_current_folder" in
+      "current folder")
+        export PASSWORD_STORE_DIR="$PWD/.password-store"
+        ;;
+      git\ repo\ root*)
+        export PASSWORD_STORE_DIR="$repo_root/.password-store"
+        ;;
+      "home (~/.password-store)")
+        export PASSWORD_STORE_DIR="$HOME/.password-store"
+        ;;
+      *)
+        echo "No location selected. Aborting."
+        return 1
+        ;;
+    esac
     gpg_id_file="${PASSWORD_STORE_DIR}/.gpg-id"
 
     use_gpg=$(echo -e "existing\nnew" | fzf --height=~40% --prompt="Create new GPG key or use existing? ")
@@ -147,6 +167,7 @@ if check_command_q pass; then
       fi
     fi
 
+    # shellcheck disable=SC2094 # pass reads from the password store, not CWD
     pass show "$pass_name" > "$pass_name" || { echo "Error: Failed to export from pass."; return 1; }
     echo "Exported '$pass_name' to '$pass_name'."
   }
@@ -175,26 +196,138 @@ if check_command_q pass; then
       vm-pass-project import --mode docker "${1:-.}"
     }
 
-    vm_pass_export_docker_as_secret() {
-      if [ "$#" -lt 1 ]; then
-        echo "Usage: vm_pass_export_docker_as_secret <docker-secret-name>"
+    vm_pass_docker_secret_store() {
+      local docker_secret="${1:-}"
+      local pass_name=""
+      if [ -z "$docker_secret" ]; then
+        if [ -t 0 ] && [ "$#" -eq 0 ]; then
+          printf 'Docker secret / API key name: ' >&2
+          IFS= read -r docker_secret
+        fi
+      fi
+      if [ -z "$docker_secret" ] || [ "$#" -gt 2 ]; then
+        echo "Usage: vm_pass_docker_secret_store <docker-secret-name> [pass-name]"
+        echo "Stores a secret in pass and creates the matching Docker secret."
+        echo "Default pass-name inside a git repo: <relative-path>/<docker-secret-name>."
+        echo "Reads the secret value from stdin; prompts when run interactively."
         return 1
       fi
-      local pass_name
+
+      local prefix="${PASSWORD_STORE_DIR:-$HOME/.password-store}"
+      local answer secret_value repo_root rel_path
+
+      repo_root=""
+      rel_path=""
+      if command -v git >/dev/null 2>&1; then
+        repo_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+        if [[ -n "$repo_root" ]]; then
+          rel_path=$(git -C "$PWD" rev-parse --show-prefix 2>/dev/null || true)
+          rel_path="${rel_path%/}"
+        fi
+      fi
+
+      if [ -n "${2:-}" ]; then
+        pass_name="$2"
+      elif [ -n "$rel_path" ]; then
+        pass_name="$rel_path/$docker_secret"
+      else
+        pass_name="$docker_secret"
+      fi
+
+      if docker secret inspect "$docker_secret" >/dev/null 2>&1; then
+        echo "Error: Docker secret '$docker_secret' already exists. Remove it first if you need to replace it."
+        return 1
+      fi
+
+      if [ -e "$prefix/$pass_name.gpg" ]; then
+        if [ -t 0 ]; then
+          printf "Pass entry '%s' already exists. Overwrite? [y/N] " "$pass_name"
+          read -r answer
+          if [[ ! "$answer" =~ ^[Yy]$ ]]; then
+            echo "Store cancelled."
+            return 0
+          fi
+        else
+          echo "Error: Pass entry '$pass_name' already exists. Refusing to overwrite when reading secret from stdin."
+          return 1
+        fi
+      fi
+
+      if [ -t 0 ]; then
+        printf 'Secret value (input hidden, single line): ' >&2
+        IFS= read -r -s secret_value
+        printf '\n' >&2
+        if [ -z "$secret_value" ]; then
+          unset secret_value
+          echo "Error: Secret value is empty. Nothing stored."
+          return 1
+        fi
+        if ! printf '%s' "$secret_value" | pass insert -f -m -- "$pass_name" >/dev/null 2>&1; then
+          unset secret_value
+          echo "Error: Failed to store '$pass_name' in pass."
+          return 1
+        fi
+        unset secret_value
+      else
+        if ! pass insert -f -m -- "$pass_name" >/dev/null 2>&1; then
+          echo "Error: Failed to store '$pass_name' in pass (or input was empty)."
+          return 1
+        fi
+      fi
+
+      if ! pass show -- "$pass_name" >/dev/null 2>&1; then
+        echo "Error: Stored '$pass_name' in pass but could not read it back."
+        return 1
+      fi
+
+      if ! pass show -- "$pass_name" | docker secret create "$docker_secret" - >/dev/null; then
+        echo "Error: Pass entry '$pass_name' was stored, but Docker secret '$docker_secret' could not be created."
+        echo "Fix the Docker side, then run: vm_pass_export_docker_as_secret '$docker_secret' '$pass_name'"
+        return 1
+      fi
+
+      echo "Stored '$pass_name' in pass and created Docker secret '$docker_secret'."
+    }
+
+    vm_pass_export_docker_as_secret() {
+      if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+        echo "Usage: vm_pass_export_docker_as_secret <docker-secret-name> [pass-name]"
+        echo "Creates a Docker secret from a pass entry (select interactively when pass-name is omitted)."
+        return 1
+      fi
+
       local docker_secret="$1"
+      local pass_name="${2:-}"
       local prefix="${PASSWORD_STORE_DIR:-$HOME/.password-store}"
 
-      pass_name=$(
-        find -L "$prefix" -name "*.gpg" -type f |
-        sed -e "s#${prefix}/\{0,1\}##" -e 's#\.gpg##' -e 's#\\#\\\\#' |
-        fzf --height=~40% --prompt="Select pass entry to export: "
-      )
+      if docker secret inspect "$docker_secret" >/dev/null 2>&1; then
+        echo "Error: Docker secret '$docker_secret' already exists. Remove it first if you need to replace it."
+        return 1
+      fi
+
+      if [ -z "$pass_name" ]; then
+        pass_name=$(
+          find -L "$prefix" -name "*.gpg" -type f |
+            sed -e "s#${prefix}/\{0,1\}##" -e 's#\.gpg##' -e 's#\\#\\\\#' | sort |
+            fzf --height=~40% --prompt="Select pass entry to export: "
+        )
+      fi
+
       if [ -z "$pass_name" ]; then
         echo "No entry selected. Export cancelled."
         return 0
       fi
 
-      pass show "$pass_name" | docker secret create "$docker_secret" - || { echo "Error: Failed to create Docker secret '$docker_secret' from '$pass_name'."; return 1; }
+      if ! pass show -- "$pass_name" >/dev/null 2>&1; then
+        echo "Error: Failed to read '$pass_name' from pass."
+        return 1
+      fi
+
+      if ! pass show -- "$pass_name" | docker secret create "$docker_secret" - >/dev/null; then
+        echo "Error: Failed to create Docker secret '$docker_secret' from '$pass_name'."
+        return 1
+      fi
+
       echo "Docker secret '$docker_secret' created from '$pass_name'."
     }
   fi

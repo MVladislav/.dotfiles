@@ -38,8 +38,9 @@ the user to run.
   is canonical and outranks every generic instruction in this skill: it holds the
   intentional divergences, the current gate set, and the per-app knowledge.
 - Read the target stack's `README.md` and `docker-compose*.yaml`, and the
-  canonical `__template/docker-compose-quick.yaml` (normal app) /
-  `docker-compose.yaml` (full stack).
+  canonical templates: `__template/docker-compose-quick.yaml` (normal app) /
+  `__template/docker-compose.yaml` (full stack) and `__template/README.md`
+  (README shape). Mirror the template README structure; don't invent sections.
 - `git status --short`, `git diff HEAD --stat`, `git log --oneline -20` for
   state and commit style. Check whether files are already staged — it changes
   what the handover should output (§10).
@@ -124,6 +125,8 @@ Record the proof for the handover: registry tag, release-notes URL,
   silently ignored.
 - Anchors do **not** cross files: redeclare `x-basic` / `x-basic-deploy` in
   every compose file of a multi-file stack.
+- Keep `NETWORK_MODE` default `overlay` in compose (template default) even for
+  compose-only stacks; document `bridge`/`LB_SWARM=false` in the README/env.
 - `cap_add` is **not** merged by `<<: *basic` — YAML merge does not merge
   sequences. Every service spells out its complete cap set; never rely on the
   anchor for capabilities. Under `cap_drop: ["ALL"]` a forgotten capability is
@@ -139,17 +142,24 @@ Follow `AGENTS.md` §12 for the full procedure; the shape is:
 
 1. Copy `__template/docker-compose-quick.yaml` (or the full one for a stack
    needing `sysctls`, NFS/SMB or logging) — never start from another app's
-   stack, they carry app-specific baggage.
+   stack, they carry app-specific baggage. Use quick.yaml as base; do not add an
+   `x-logging` anchor/merge unless you intentionally chose the full template.
 2. `__template/docker-compose-example-services.yaml` is a catalogue to copy
    service blocks from, not a stack to base one on.
 3. Pull hardware acceleration in with `extends:`, never `-f`.
 4. Pin every image as `${VERSION_X:-x.y.z}` after proving each tag exists (§2).
-5. Add the `.env` example to the stack `README.md` documenting **exactly one**
-   value per pinned var (§5), plus a `config/secrets/` dir with a committed
-   `.gitempty` placeholder.
-6. Add the stack to the top-level README index and regenerate with
+5. Create `README.md` from `__template/README.md` (use it as the base, adapt
+   values/sections to the stack; don't invent structure). Document **exactly
+   one** value per pinned var (§5).
+6. Copy `__template/.gitignore` then trim it to only what the stack actually
+   needs. Create `config/secrets/` only when the stack uses file-based secrets,
+   with a committed `.gitempty`.
+7. Keep template defaults unless justified: `NETWORK_MODE=overlay` default,
+   `LB_SWARM=true`; expose bridge as the `(bridge)` short-env example/notes,
+   not by changing compose defaults.
+8. Add the stack to the top-level README index and regenerate with
    `readme_gen.py`.
-7. Run the full gate set (§5).
+9. Run the full gate set (§5).
 
 ### 5. Gates & pin trackability
 

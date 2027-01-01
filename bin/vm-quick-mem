@@ -7,8 +7,8 @@ USER_FILTER=""
 TOP_COUNT=25
 
 # ANSI colors
-RED=$(tput setaf 1)
-RESET=$(tput sgr0)
+RED=$(tput setaf 1 2>/dev/null || true)
+RESET=$(tput sgr0 2>/dev/null || true)
 
 # ******************************************************************************
 # *** Main Flow ***
@@ -86,7 +86,7 @@ display_top() {
       anon_mb=$(to_mb "$anon_kb")
       file_mb=$(to_mb "$file_kb")
       shmem_mb=$(to_mb "$shmem_kb")
-      if (($(echo "$total_mb > 1024" | bc -l))); then
+      if awk -v total="$total_mb" 'BEGIN { exit !(total > 1024) }'; then
         color=$RED
       else
         color=$RESET
@@ -155,4 +155,4 @@ parse_args() {
 
 # Parse arguments and run main script
 parse_args "$@"
-main "$@"
+main

@@ -96,25 +96,15 @@ main() {
 
   clear
   if [[ "$use_docker" == "docker" ]]; then
+    command -v docker >/dev/null 2>&1 || { echo "ERROR: Missing dependency: 'docker'. Install it or add to PATH." >&2; exit 1; }
     echo "RUNNING: docker run -it --rm networkstatic/iperf3 -c '$server' -p '$port' -Ts1 -b0 -i3 -O1 -P1 '$*'"
     docker run -it --rm networkstatic/iperf3 -c "$server" -p "$port" -Ts1 -b0 -i3 -O1 -P1 "$@" || exit 1
   else
+    command -v iperf3 >/dev/null 2>&1 || { echo "ERROR: Missing dependency: 'iperf3'. Install it or add to PATH." >&2; exit 1; }
     echo "RUNNING: iperf3 -c '$server' -p '$port' -Ts1 -b0 -i3 -O1 -P1 '$*'"
     iperf3 -c "$server" -p "$port" -Ts1 -b0 -i3 -O1 -P1 "$@" || exit 1
   fi
 }
 
-# --- Helper -------------------------------------------------------------------
-check_dependencies() {
-  local deps=(iperf3)
-  for dep in "${deps[@]}"; do
-    if ! command -v "$dep" &>/dev/null; then
-      echo "ERROR: Missing dependency: '$dep'. Install it or add to PATH." >&2
-      exit 1
-    fi
-  done
-}
-
 # --- Entry Point --------------------------------------------------------------
-check_dependencies
 main "$@"

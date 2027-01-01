@@ -81,5 +81,5 @@ see `GITHUB.md` in this skill folder for the `GITHUB_TOKEN` setup.
   GitHub API, even when asked. Prepare a draft or manual instructions instead.
 - Never modify the token or environment files.
 - If `gh` is not installed, report the blocker; in this dotfiles repository,
-  `setup-ai -igh` installs it. If authentication fails, direct the user to the
+  `setup -igh` installs it. If authentication fails, direct the user to the
   read-only token steps in `GITHUB.md`; do not suggest a write-capable login.

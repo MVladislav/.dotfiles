@@ -184,6 +184,9 @@ untar-p() {
     read -rs PASSWORD_FOR_DEC
   }
 
-  mkdir -p "$(dirname "$PATH_TO_DEC")/${PATH_TO_DEC%%.*}"
-  gpg -d --batch --passphrase "$PASSWORD_FOR_DEC" "$PATH_TO_DEC" | tar --use-compress-program="pigz " -xpf - -C "$(dirname "$PATH_TO_DEC")/${PATH_TO_DEC%%.*}"
+  local base_name target_dir
+  base_name=$(basename "$PATH_TO_DEC")
+  target_dir="$(dirname "$PATH_TO_DEC")/${base_name%%.*}"
+  mkdir -p "$target_dir"
+  gpg -d --batch --passphrase "$PASSWORD_FOR_DEC" "$PATH_TO_DEC" | tar --use-compress-program="pigz " -xpf - -C "$target_dir"
 }

@@ -3,7 +3,7 @@
 # Quickly access and manage VMs on Proxmox from a Linux terminal.
 # Uses Proxmox API, fzf for interactive selection, and virt-viewer for SPICE connections.
 
-PATH=/usr/bin:/usr/local/bin:/bin:/usr/sbin:/sbin:/snap/bin
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${HOME:+:$HOME/.local/bin}"
 set -euo pipefail
 trap 'echo "ERROR: Unexpected error on line $LINENO (command: $BASH_COMMAND)." >&2' ERR
 

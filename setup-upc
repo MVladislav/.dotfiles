@@ -14,6 +14,7 @@ set -euo pipefail
 # source checked this way, so the check lives with the other update checks.
 check_for_newer_zig() {
   local current_version="$1"
+  local version_key="${2:-}"
 
   require_cmds curl jq || return 1
 
@@ -34,6 +35,7 @@ check_for_newer_zig() {
   if [[ "$current_version" != "$latest_version" ]]; then
     print_notes "   ⬆️  zig :: ${latest_version} available (current: ${current_version})"
     print_notes "      https://ziglang.org/download/#release-${latest_version}"
+    record_available_update "$version_key" "$latest_version" "zig"
   else
     print_notes "   ✅ zig :: ${current_version} (latest)"
   fi
@@ -48,6 +50,13 @@ report_installed_versions() {
   print_notes "   📦 installed"
   report_pinned_version ghostty "$VERSION_GHOSTTY" "-ighost" "$USER_LOCAL_PREFIX_BIN/ghostty" --version
   report_pinned_version nvim "$VERSION_NVIM" "-invim" "$USER_LOCAL_PREFIX_BIN/nvim" -v
+  report_pinned_version tree-sitter "$VERSION_TREE_SITTER" "-invim" "$USER_LOCAL_PREFIX_BIN/tree-sitter" --version
+  if [[ $INSTALL_SOURCE_FROM == source ]]; then
+    report_pinned_version zsh "$VERSION_ZSH" "-izsh" zsh --version
+  else
+    # Release mode installs the distro zsh, so there is no pin to compare with.
+    report_version_state zsh "" "" "$(installed_version zsh --version)"
+  fi
   report_pinned_version tmux "$VERSION_TMUX" "-itmux" "$USER_LOCAL_PREFIX_BIN/tmux" -V
   report_pinned_version btop "$VERSION_BTOP" "-ibtop" "$USER_LOCAL_PREFIX_BIN/btop" -v
   report_pinned_version hunk "$VERSION_HUNK" "-ihunk" "$USER_LOCAL_PREFIX_BIN/hunk" --version
@@ -55,29 +64,34 @@ report_installed_versions() {
   report_version_state input-linux "$VERSION_INPUT_LINUX" "-iin" \
     "$([[ -x "$USER_LOCAL_PREFIX_BIN/input-linux.AppImage" ]] && echo present || echo 'not installed')"
   report_pinned_version gh "$VERSION_GH" "-igh" "$USER_LOCAL_PREFIX_BIN/gh" --version
-  if [[ $INSTALL_SOURCE_FROM == source ]]; then
-    report_pinned_version zsh "$VERSION_ZSH" "-izsh" zsh --version
-  else
-    # Release mode installs the distro zsh, so there is no pin to compare with.
-    report_version_state zsh "" "" "$(installed_version zsh --version)"
-  fi
+  report_pinned_version herdr "$VERSION_HERDR" "-ihrd" "$USER_LOCAL_PREFIX_BIN/herdr" --version
 }
 
 # UPDATE :: check newer tags ---------------------------------------------------
 run_update_check() {
   print_section "🔄 UPDATE :: checking versions"
+  # shellcheck disable=SC2034  # consumed by apply_recorded_updates in setup-helper
+  UPC_AVAILABLE_KEYS=()
+  # shellcheck disable=SC2034
+  UPC_AVAILABLE_VALUES=()
+  # shellcheck disable=SC2034
+  UPC_AVAILABLE_LABELS=()
   print_notes "   🌐 upstream"
-  check_for_newer_tag "$VERSION_GHOSTTY_REPO" "$VERSION_GHOSTTY" "^v[0-9]"
-  check_for_newer_tag "$VERSION_NVIM_REPO" "$VERSION_NVIM"
-  check_for_newer_tag "$VERSION_ZSH_REPO" "$VERSION_ZSH" "-test"
-  check_for_newer_tag "$VERSION_TMUX_REPO" "$VERSION_TMUX"
-  check_for_newer_tag "$VERSION_BTOP_REPO" "$VERSION_BTOP"
-  check_for_newer_tag "$VERSION_RSMI_REPO" "$VERSION_RSMI" "rocm"
-  check_for_newer_tag "$VERSION_HUNK_REPO" "$VERSION_HUNK" "" "releases"
-  check_for_newer_tag "$VERSION_OPENLOGI_REPO" "$VERSION_OPENLOGI" "" "releases"
-  check_for_newer_tag "$VERSION_INPUT_LINUX_REPO" "$VERSION_INPUT_LINUX" "Community" "releases"
-  check_for_newer_tag "$VERSION_FONTS_REPO" "$VERSION_FONTS_RELEASE" "" "releases"
-  check_for_newer_zig "$VERSION_ZIG_V"
-  check_for_newer_tag "$VERSION_GH_REPO" "$VERSION_GH" "^v[0-9]" "releases"
+  check_for_newer_tag "$VERSION_GHOSTTY_REPO" "$VERSION_GHOSTTY" "^v[0-9]" "tags" "VERSION_GHOSTTY"
+  check_for_newer_tag "$VERSION_NVIM_REPO" "$VERSION_NVIM" "" "tags" "VERSION_NVIM"
+  check_for_newer_tag "$VERSION_TREE_SITTER_REPO" "$VERSION_TREE_SITTER" "^v[0-9]" "releases" "VERSION_TREE_SITTER"
+  check_for_newer_tag "$VERSION_ZSH_REPO" "$VERSION_ZSH" "-test" "tags" "VERSION_ZSH"
+  check_for_newer_tag "$VERSION_TMUX_REPO" "$VERSION_TMUX" "" "tags" "VERSION_TMUX"
+  check_for_newer_tag "$VERSION_BTOP_REPO" "$VERSION_BTOP" "" "tags" "VERSION_BTOP"
+  check_for_newer_tag "$VERSION_RSMI_REPO" "$VERSION_RSMI" "rocm" "tags" "VERSION_RSMI"
+  check_for_newer_tag "$VERSION_HUNK_REPO" "$VERSION_HUNK" "" "releases" "VERSION_HUNK"
+  check_for_newer_tag "$VERSION_OPENLOGI_REPO" "$VERSION_OPENLOGI" "" "releases" "VERSION_OPENLOGI"
+  check_for_newer_tag "$VERSION_INPUT_LINUX_REPO" "$VERSION_INPUT_LINUX" "Community" "releases" "VERSION_INPUT_LINUX"
+  check_for_newer_tag "$VERSION_GH_REPO" "$VERSION_GH" "^v[0-9]" "releases" "VERSION_GH"
+  check_for_newer_tag "$VERSION_HERDR_REPO" "$VERSION_HERDR" "^v[0-9]" "releases" "VERSION_HERDR"
+  check_for_newer_tag "$VERSION_FONTS_REPO" "$VERSION_FONTS_RELEASE" "" "releases" "VERSION_FONTS_RELEASE"
+  check_for_newer_zig "$VERSION_ZIG_V" "VERSION_ZIG_V"
   report_installed_versions
+  echo ""
+  apply_recorded_updates "${PWD}/setup-versions.conf"
 }

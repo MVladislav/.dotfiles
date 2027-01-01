@@ -50,7 +50,7 @@ vim.opt.updatetime = 200 -- more responsive LSP, default=4000ms
 -- Completion
 vim.opt.completeopt = { "menuone", "noselect" }
 
--- Folds (for nvim-ufo)
+-- Folds
 vim.opt.foldcolumn = "1"
 vim.opt.foldlevel = 99
 vim.opt.foldlevelstart = 99
